@@ -10,6 +10,8 @@
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat&logo=postgresql&logoColor=white"/>
   <img src="https://img.shields.io/badge/Redis-cache-DC382D?style=flat&logo=redis&logoColor=white"/>
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat"/>
+  <br/><br/>
+  <a href="https://paypal.me/dmytrochausov"><img src="https://img.shields.io/badge/☕_Buy_me_a_coffee-PayPal-FFDD00?style=for-the-badge&logo=paypal&logoColor=black"/></a>
 </div>
 
 ---
@@ -150,6 +152,14 @@ Grow the data volume online (on the host): `pct resize <CTID> mp0 +200G`
 All texts live in dictionaries `I18N_en`, `I18N_uk`, ... at the top of `nextcloud.sh`.
 Copy `I18N_en`, translate the values (keep `%s` placeholders and `\n`), name it `I18N_xx`
 and add `xx` to the menu in `choose_language()`. Missing keys fall back to English.
+
+## Support
+
+If this script saved you some time, you can buy me a coffee ☕
+
+[![PayPal](https://img.shields.io/badge/PayPal-Buy_me_a_coffee-FFDD00?style=flat&logo=paypal&logoColor=black)](https://paypal.me/dmytrochausov)
+
+A ⭐ on GitHub helps too!
 
 ## Author
 
