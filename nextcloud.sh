@@ -1864,16 +1864,24 @@ step_oo_app() {
 }
 wait_oo_connected() {
   # the healthcheck can say 'true' before all services are ready: retry the app check
+  # probe the public URL with curl first: a failed 'occ --check' is written to the Nextcloud log as an
+  # error (e.g. 502 while the proxy/OnlyOffice is not ready yet), a failed curl is not
   for _ in $(seq 1 40); do   # up to ~10 minutes
-    if occ onlyoffice:documentserver --check; then return 0; fi
+    if [[ $(curl -fsS -m 5 "${OO_PUBLIC_URL}healthcheck" 2>/dev/null) == true ]] \
+       && occ onlyoffice:documentserver --check; then
+      return 0
+    fi
+    echo "waiting for ${OO_PUBLIC_URL}healthcheck ..."
     sleep 15
   done
   return 1
 }
 # fallback: keep retrying in the background (every 2 min) until the check passes, then remove itself
 oo_retry_job() {
-  cat >/usr/local/bin/nc-onlyoffice-check <<'EOF'
+  cat >/usr/local/bin/nc-onlyoffice-check <<EOF
 #!/bin/sh
+# only ask Nextcloud once OnlyOffice answers through its public URL (keeps the Nextcloud log clean)
+[ "\$(curl -fsS -m 5 '${OO_PUBLIC_URL}healthcheck' 2>/dev/null)" = "true" ] || exit 0
 if sudo -u www-data php /var/www/nextcloud/occ onlyoffice:documentserver --check >/dev/null 2>&1; then
   rm -f /etc/cron.d/nc-onlyoffice-check /usr/local/bin/nc-onlyoffice-check
 fi
@@ -2033,9 +2041,12 @@ set_notes() {
   local oo_html=""
   if [[ $INSTALL_ONLYOFFICE == yes ]]; then
     local oo_url="http://${ip}:${OO_PORT}"
+    # shields.io: '-' separates fields, so a literal '-' must be '--' and '_' must be '__'
+    local oo_label=${OO_DOMAIN:-port ${OO_PORT}}
+    oo_label=${oo_label//_/__}; oo_label=${oo_label//-/--}; oo_label=${oo_label// /_}
     [[ -n $OO_DOMAIN ]] && oo_url="https://${OO_DOMAIN}"
     oo_html="
-  <p><a href=\"${oo_url}/welcome/\" target=\"_blank\"><img src=\"${badge}/OnlyOffice-${OO_DOMAIN:-port_${OO_PORT}}-FF6F3D?style=flat&logo=onlyoffice&logoColor=white\"/></a></p>"
+  <p><a href=\"${oo_url}/welcome/\" target=\"_blank\"><img src=\"${badge}/OnlyOffice-${oo_label}-FF6F3D?style=flat&logo=onlyoffice&logoColor=white\"/></a></p>"
   fi
 
   pct set "$CTID" --description "<div align=\"center\">
@@ -2051,11 +2062,11 @@ set_notes() {
     <img src=\"${badge}/Redis-${rdv}-DC382D?style=flat&logo=redis&logoColor=white\"/>
   </p>${oo_html}
   <p>
-    <img src=\"https://cdn.simpleicons.org/github/white\" width=\"14\" style=\"vertical-align: middle;\"/> <a href=\"${REPO_URL}\" target=\"_blank\">GitHub</a> &nbsp;
-    <img src=\"https://cdn.simpleicons.org/discourse/white\" width=\"14\" style=\"vertical-align: middle;\"/> <a href=\"https://help.nextcloud.com\" target=\"_blank\">Forum</a> &nbsp;
-    <img src=\"https://cdn.simpleicons.org/readthedocs/white\" width=\"14\" style=\"vertical-align: middle;\"/> <a href=\"https://docs.nextcloud.com/server/stable/admin_manual/\" target=\"_blank\">Docs</a>
+    <img src=\"https://cdn.simpleicons.org/github/8A8A8A\" width=\"14\" style=\"vertical-align: middle;\"/> <a href=\"${REPO_URL}\" target=\"_blank\">GitHub</a> &nbsp;
+    <img src=\"https://cdn.simpleicons.org/discourse/8A8A8A\" width=\"14\" style=\"vertical-align: middle;\"/> <a href=\"https://help.nextcloud.com\" target=\"_blank\">Forum</a> &nbsp;
+    <img src=\"https://cdn.simpleicons.org/readthedocs/8A8A8A\" width=\"14\" style=\"vertical-align: middle;\"/> <a href=\"https://docs.nextcloud.com/server/stable/admin_manual/\" target=\"_blank\">Docs</a>
   </p>
-  <p style=\"font-size: 13px;\">🏠 <code>${ip}</code> · 📁 <code>${DATA_PATH}</code></p>
+  <p style=\"font-size: 13px;\">📁 ${DATA_PATH}</p>
   <p><a href=\"${DONATE_URL}\" target=\"_blank\"><img src=\"${badge}/Buy%20me%20a%20coffee-PayPal-00457C?style=flat&logo=paypal&logoColor=white\"/></a></p>
   <p style=\"font-size: 12px; opacity: 0.7;\">powered by <a href=\"https://github.com/${GITHUB_USER}\" target=\"_blank\">${AUTHOR}</a></p>
 </div>" >/dev/null

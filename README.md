@@ -2,13 +2,15 @@
   <img src="https://cdn.jsdelivr.net/gh/selfhst/icons/png/nextcloud.png" width="110"/>
   <h1>Nextcloud LXC for Proxmox VE</h1>
   <p>One command on the Proxmox host → a ready Nextcloud in an unprivileged LXC.</p>
-  <p><sub>powered by <a href="https://github.com/dmytro-chausov">dmytro-chausov</a></sub></p>
+  <p><sub>powered by <a href="https://github.com/dmytro-chausov">Dmytro Chausov</a></sub></p>
 
   <img src="https://img.shields.io/badge/Proxmox_VE-8%2F9-E57000?style=flat&logo=proxmox&logoColor=white"/>
   <img src="https://img.shields.io/badge/Ubuntu-26.04_LTS-E95420?style=flat&logo=ubuntu&logoColor=white"/>
-  <img src="https://img.shields.io/badge/PHP-8.5-777BB4?style=flat&logo=php&logoColor=white"/>
-  <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat&logo=postgresql&logoColor=white"/>
-  <img src="https://img.shields.io/badge/Redis-cache-DC382D?style=flat&logo=redis&logoColor=white"/>
+  <img src="https://img.shields.io/badge/Nextcloud-35.0.3-0082C9?style=flat&logo=nextcloud&logoColor=white"/>
+  <img src="https://img.shields.io/badge/PHP-8.5.4-777BB4?style=flat&logo=php&logoColor=white"/>
+  <img src="https://img.shields.io/badge/PostgreSQL-18.7-4169E1?style=flat&logo=postgresql&logoColor=white"/>
+  <img src="https://img.shields.io/badge/Apache-2.4.66-D22128?style=flat&logo=apache&logoColor=white"/>
+  <img src="https://img.shields.io/badge/Redis-8.0.5-DC382D?style=flat&logo=redis&logoColor=white"/>
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat"/>
   <br/><br/>
   <a href="https://paypal.me/dmytrochausov"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="Buy me a coffee"/></a>
@@ -51,10 +53,10 @@ At the end you get the URL and admin password. They are also saved inside the co
 | Component | Details |
 |---|---|
 | OS | Ubuntu 26.04 LTS, unprivileged LXC, `nesting=1` |
-| Web | Apache 2.4 + mod_php, `.htaccess` enabled |
-| PHP | 8.5 from Ubuntu, OPcache tuned, 1G memory, large uploads |
-| Database | PostgreSQL (Ubuntu package), random password |
-| Cache | APCu (local), Redis (distributed + file locking) |
+| Web | Apache 2.4.66 + mod_php, `.htaccess` enabled |
+| PHP | 8.5.4 from Ubuntu, OPcache tuned, 1G memory, large uploads |
+| Database | PostgreSQL 18.7 (Ubuntu package), random password |
+| Cache | APCu (local), Redis 8.0.5 (distributed + file locking) |
 | Background jobs | system cron every 5 min |
 | Data | `/mnt/nextcloud-data` on its own volume |
 | Previews | Imaginary (local Docker on 127.0.0.1:9000, or external URL) + ffmpeg |
