@@ -14,15 +14,8 @@
 #    CTID=201 NC_DOMAIN=cloud.example.com bash nextcloud.sh
 #
 #  Author:  dmytro-chausov (Dmytro Chausov)  https://github.com/dmytro-chausov
-#  License: GNU General Public License v3.0 (GPL-3.0-or-later)
-#  SPDX-License-Identifier: GPL-3.0-or-later
-#
-#  Copyright (C) 2026 Dmytro Chausov
-#  This program is free software: you can redistribute it and/or modify it under
-#  the terms of the GNU General Public License as published by the Free Software
-#  Foundation, either version 3 of the License, or (at your option) any later
-#  version. It is distributed WITHOUT ANY WARRANTY; see the LICENSE file or
-#  <https://www.gnu.org/licenses/gpl-3.0.html> for details.
+#  License: MIT  (SPDX-License-Identifier: MIT)
+#  Copyright (c) 2026 Dmytro Chausov
 # =============================================================================
 set -Eeuo pipefail
 

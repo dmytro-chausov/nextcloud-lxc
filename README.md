@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/PHP-8.5-777BB4?style=flat&logo=php&logoColor=white"/>
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat&logo=postgresql&logoColor=white"/>
   <img src="https://img.shields.io/badge/Redis-cache-DC382D?style=flat&logo=redis&logoColor=white"/>
-  <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat"/>
+  <img src="https://img.shields.io/badge/license-MIT-green?style=flat"/>
   <br/><br/>
   <a href="https://paypal.me/dmytrochausov"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="Buy me a coffee"/></a>
 </div>
@@ -168,7 +168,6 @@ A ⭐ on GitHub helps too!
 
 ## License
 
-GPL-3.0 — see [LICENSE](LICENSE). You may use, modify and share this script; if you distribute
-a modified version, it must stay open source under the same license and keep the author credit.
+MIT — see [LICENSE](LICENSE). Free to use, modify and share; please keep the copyright notice.
 
 Not affiliated with Nextcloud GmbH; the Nextcloud name and logo are trademarks of their owner.
