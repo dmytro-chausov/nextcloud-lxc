@@ -49,7 +49,8 @@ APP="Nextcloud"
 : "${NC_ADMIN_PASS:=}"       # empty = generate
 : "${NC_PHONE_REGION:=}"     # ISO 3166-1, e.g. GB, DE, UA
 : "${NC_UPLOAD_MAX:=16G}"
-: "${NC_LANGUAGE:=}"         # Nextcloud default language: en, ru, uk, de, pl, fr, ... (empty = installer language)
+: "${NC_LANGUAGE:=}"         # Nextcloud default language: en, uk, de, pl, fr, ... (empty = installer language)
+MODE="" NC_LANG_PICK=""      # wizard state
 : "${IMAGINARY_MODE:=}"       # local (Docker in this LXC) | external | none
 : "${IMAGINARY_URL:=}"        # for external, e.g. http://192.168.1.10:9000
 : "${INSTALL_IMAGINARY:=yes}" # legacy: yes = local, no = none (used if IMAGINARY_MODE is empty)
@@ -211,6 +212,8 @@ declare -A I18N_en=(
   [sum_lang]="Nextcloud language: %s"
   [e_lang]="Invalid language code: %s"
   [f_donate]="Like it? Buy me a coffee:"
+  [b_back]="Back"
+  [b_create]="Create"
 )
 
 # shellcheck disable=SC2034
@@ -345,6 +348,8 @@ declare -A I18N_ru=(
   [sum_lang]="Язык Nextcloud: %s"
   [e_lang]="Неверный код языка: %s"
   [f_donate]="Понравилось? Угостите кофе:"
+  [b_back]="Назад"
+  [b_create]="Создать"
 )
 
 # shellcheck disable=SC2034
@@ -479,6 +484,8 @@ declare -A I18N_uk=(
   [sum_lang]="Мова Nextcloud: %s"
   [e_lang]="Невірний код мови: %s"
   [f_donate]="Сподобалось? Пригостіть кавою:"
+  [b_back]="Назад"
+  [b_create]="Створити"
 )
 
 # shellcheck disable=SC2034
@@ -613,6 +620,8 @@ declare -A I18N_de=(
   [sum_lang]="Nextcloud-Sprache: %s"
   [e_lang]="Ungültiger Sprachcode: %s"
   [f_donate]="Gefällt es dir? Spendier mir einen Kaffee:"
+  [b_back]="Zurück"
+  [b_create]="Erstellen"
 )
 
 # shellcheck disable=SC2034
@@ -767,6 +776,8 @@ declare -A I18N_pl=(
   [sum_lang]="Język Nextcloud: %s"
   [e_lang]="Nieprawidłowy kod języka: %s"
   [f_donate]="Podoba się? Postaw mi kawę:"
+  [b_back]="Wstecz"
+  [b_create]="Utwórz"
 )
 
 # shellcheck disable=SC2034
@@ -921,6 +932,8 @@ declare -A I18N_fr=(
   [sum_lang]="Langue de Nextcloud : %s"
   [e_lang]="Code de langue invalide : %s"
   [f_donate]="Ça vous plaît ? Offrez-moi un café :"
+  [b_back]="Retour"
+  [b_create]="Créer"
 )
 
 # shellcheck disable=SC2034
@@ -1075,6 +1088,8 @@ declare -A I18N_es=(
   [sum_lang]="Idioma de Nextcloud: %s"
   [e_lang]="Código de idioma no válido: %s"
   [f_donate]="¿Te gusta? Invítame a un café:"
+  [b_back]="Atrás"
+  [b_create]="Crear"
 )
 
 # shellcheck disable=SC2034
@@ -1229,6 +1244,8 @@ declare -A I18N_it=(
   [sum_lang]="Lingua di Nextcloud: %s"
   [e_lang]="Codice lingua non valido: %s"
   [f_donate]="Ti piace? Offrimi un caffè:"
+  [b_back]="Indietro"
+  [b_create]="Crea"
 )
 
 : "${UI_LANG:=}"
@@ -1263,6 +1280,7 @@ choose_language() {
     es "Español" \
     it "Italiano" \
     3>&1 1>&2 2>&3) || cancel
+  return 0
 }
 
 # whiptail needs a UTF-8 locale for non-latin languages
@@ -1319,24 +1337,45 @@ gen_pass() { # no pipes: avoids SIGPIPE failures under 'set -o pipefail'
 
 cancel() { kill -INT $$; }
 
-ask() { # ask "Title" "Question" "default" -> stdout ; Cancel/Esc aborts
-  whiptail --backtitle "$APP LXC" --title "$1" --ok-button "$(t b_ok)" --cancel-button "$(t b_cancel)" \
-    --inputbox "$2" 11 76 "$3" 3>&1 1>&2 2>&3 || cancel
-}
-
-yesno() { # Yes -> 0, No -> 1, Esc -> abort
+# All dialogs: <OK> = next, <Back> = previous step (return 1), Esc = abort the installer.
+_wt() { # run whiptail, map Esc (255) to abort
   local rc=0
-  whiptail --backtitle "$APP LXC" --title "$1" --yes-button "$(t b_yes)" --no-button "$(t b_no)" \
-    --yesno "$2" 12 76 || rc=$?
+  whiptail --backtitle "$APP LXC" "$@" 3>&1 1>&2 2>&3 || rc=$?
   [[ $rc -eq 255 ]] && cancel
   return "$rc"
 }
 
-menu() { # menu "Title" "Text" "default" tag desc ... -> stdout ; Cancel/Esc aborts
+ask() { # ask "Title" "Question" "default" -> stdout
+  _wt --title "$1" --ok-button "$(t b_ok)" --cancel-button "$(t b_back)" \
+    --inputbox "$2" 11 76 "$3"
+}
+
+menu() { # menu "Title" "Text" "default" tag desc ... -> stdout
   local title=$1 text=$2 def=$3; shift 3
-  whiptail --backtitle "$APP LXC" --title "$title" --default-item "$def" \
-    --ok-button "$(t b_ok)" --cancel-button "$(t b_cancel)" \
-    --menu "$text" 20 78 10 "$@" 3>&1 1>&2 2>&3 || cancel
+  _wt --title "$title" --default-item "$def" \
+    --ok-button "$(t b_ok)" --cancel-button "$(t b_back)" \
+    --menu "$text" 20 78 10 "$@"
+}
+
+yesno_menu() { # yesno_menu "Title" "Text" "yes|no" -> stdout yes/no
+  local title=$1 text=$2 def=${3:-yes}
+  _wt --title "$title" --default-item "$def" \
+    --ok-button "$(t b_ok)" --cancel-button "$(t b_back)" \
+    --menu "$text" 18 78 2 yes "$(t b_yes)" no "$(t b_no)"
+}
+
+# wizard step1 step2 ... : each step returns 0 = next, 1 = back, 2 = skip (keep direction)
+wizard() {
+  local steps=("$@") i=0 dir=1 rc
+  while (( i < ${#steps[@]} )); do
+    rc=0; "${steps[i]}" || rc=$?
+    case $rc in
+      0) dir=1; i=$((i + 1)) ;;
+      1) dir=-1; i=$((i - 1)) ;;
+      *) i=$((i + dir)) ;;
+    esac
+    if (( i < 0 )); then i=0; dir=1; fi
+  done
 }
 
 pick_storage() { # pick_storage <content> <title> <default> -> stdout
@@ -1358,95 +1397,71 @@ preflight() {
 }
 
 # ---------- settings ----------------------------------------------------------
-collect_settings() {
-  [[ -n $CTID ]] || CTID=$(pvesh get /cluster/nextid)
-  [[ -n $CT_STORAGE ]] || CT_STORAGE=$(pvesm status -content rootdir 2>/dev/null | awk 'NR>1 && $3=="active" && !f {print $1; f=1}')
-  [[ -n $DATA_STORAGE ]] || DATA_STORAGE=$CT_STORAGE
-
-  local mode
-  mode=$(menu "$(t mode_title)" "$(t mode_text)" default \
-    default "$(t mode_default "$CTID" "$CT_CORES" "$CT_RAM" "$CT_STORAGE")" \
-    custom  "$(t mode_custom)")
-
-  if [[ $mode == custom ]]; then
-    # --- container ---
-    CTID=$(ask "$(t t_container)" "$(t q_ctid)" "$CTID")
-    CT_HOSTNAME=$(ask "$(t t_container)" "$(t q_hostname)" "$CT_HOSTNAME")
-    CT_CORES=$(ask "$(t t_container)" "$(t q_cores)" "$CT_CORES")
-    CT_RAM=$(ask "$(t t_container)" "$(t q_ram)" "$CT_RAM")
-    CT_SWAP=$(ask "$(t t_container)" "$(t q_swap)" "$CT_SWAP")
-    CT_STORAGE=$(pick_storage rootdir "$(t t_sys_storage)" "$CT_STORAGE")
-    CT_DISK=$(ask "$(t t_container)" "$(t q_disk)" "$CT_DISK")
-    DATA_STORAGE=$(pick_storage rootdir "$(t t_data_storage)" "$DATA_STORAGE")
-    DATA_SIZE=$(ask "$(t t_data)" "$(t q_data_size)" "$DATA_SIZE")
-    DATA_PATH=$(ask "$(t t_data)" "$(t q_data_path)" "$DATA_PATH")
-    CT_TAGS=$(ask "$(t t_container)" "$(t q_tags)" "$CT_TAGS")
-    # --- network ---
-    CT_BRIDGE=$(ask "$(t t_network)" "$(t q_bridge)" "$CT_BRIDGE")
-    CT_IP=$(ask "$(t t_network)" "$(t q_ip)" "$CT_IP")
-    if [[ $CT_IP != dhcp ]]; then
-      CT_GW=$(ask "$(t t_network)" "$(t q_gw)" "$CT_GW")
-      CT_DNS=$(ask "$(t t_network)" "$(t q_dns)" "$CT_DNS")
-    fi
-    # --- nextcloud details ---
-    NC_VERSION=$(ask "Nextcloud" "$(t q_version)" "$NC_VERSION")
-    NC_ADMIN_PASS=$(ask "Nextcloud" "$(t q_admin_pass)" "$NC_ADMIN_PASS")
-    NC_PHONE_REGION=$(ask "Nextcloud" "$(t q_phone)" "$NC_PHONE_REGION")
-    NC_UPLOAD_MAX=$(ask "Nextcloud" "$(t q_upload)" "$NC_UPLOAD_MAX")
-    if yesno "$(t t_video)" "$(t q_ffmpeg)"; then INSTALL_FFMPEG=yes; else INSTALL_FFMPEG=no; fi
+# ---------- wizard steps ------------------------------------------------------
+# helper: v=$(dialog) || return 1  -> keeps the old value when the user goes back
+s_lang()     { choose_language; }
+s_mode()     { local v; v=$(menu "$(t mode_title)" "$(t mode_text)" "${MODE:-default}" \
+                 default "$(t mode_default "$CTID" "$CT_CORES" "$CT_RAM" "$CT_STORAGE")" \
+                 custom  "$(t mode_custom)") || return 1; MODE=$v; }
+custom()     { [[ $MODE == custom ]]; }
+s_ctid()     { custom || return 2; local v; v=$(ask "$(t t_container)" "$(t q_ctid)" "$CTID") || return 1; CTID=$v; }
+s_hostname() { custom || return 2; local v; v=$(ask "$(t t_container)" "$(t q_hostname)" "$CT_HOSTNAME") || return 1; CT_HOSTNAME=$v; }
+s_cores()    { custom || return 2; local v; v=$(ask "$(t t_container)" "$(t q_cores)" "$CT_CORES") || return 1; CT_CORES=$v; }
+s_ram()      { custom || return 2; local v; v=$(ask "$(t t_container)" "$(t q_ram)" "$CT_RAM") || return 1; CT_RAM=$v; }
+s_swap()     { custom || return 2; local v; v=$(ask "$(t t_container)" "$(t q_swap)" "$CT_SWAP") || return 1; CT_SWAP=$v; }
+s_storage()  { custom || return 2; local v; v=$(pick_storage rootdir "$(t t_sys_storage)" "$CT_STORAGE") || return 1; CT_STORAGE=$v; }
+s_disk()     { custom || return 2; local v; v=$(ask "$(t t_container)" "$(t q_disk)" "$CT_DISK") || return 1; CT_DISK=$v; }
+s_dstorage() { custom || return 2; local v; v=$(pick_storage rootdir "$(t t_data_storage)" "$DATA_STORAGE") || return 1; DATA_STORAGE=$v; }
+s_dsize()    { custom || return 2; local v; v=$(ask "$(t t_data)" "$(t q_data_size)" "$DATA_SIZE") || return 1; DATA_SIZE=$v; }
+s_dpath()    { custom || return 2; local v; v=$(ask "$(t t_data)" "$(t q_data_path)" "$DATA_PATH") || return 1; DATA_PATH=$v; }
+s_tags()     { custom || return 2; local v; v=$(ask "$(t t_container)" "$(t q_tags)" "$CT_TAGS") || return 1; CT_TAGS=$v; }
+s_bridge()   { custom || return 2; local v; v=$(ask "$(t t_network)" "$(t q_bridge)" "$CT_BRIDGE") || return 1; CT_BRIDGE=$v; }
+s_ip()       { custom || return 2; local v; v=$(ask "$(t t_network)" "$(t q_ip)" "$CT_IP") || return 1; CT_IP=$v; }
+s_gw()       { custom && [[ $CT_IP != dhcp ]] || return 2; local v; v=$(ask "$(t t_network)" "$(t q_gw)" "$CT_GW") || return 1; CT_GW=$v; }
+s_dns()      { custom && [[ $CT_IP != dhcp ]] || return 2; local v; v=$(ask "$(t t_network)" "$(t q_dns)" "$CT_DNS") || return 1; CT_DNS=$v; }
+s_version()  { custom || return 2; local v; v=$(ask "Nextcloud" "$(t q_version)" "$NC_VERSION") || return 1; NC_VERSION=$v; }
+s_apass()    { custom || return 2; local v; v=$(ask "Nextcloud" "$(t q_admin_pass)" "$NC_ADMIN_PASS") || return 1; NC_ADMIN_PASS=$v; }
+s_phone()    { custom || return 2; local v; v=$(ask "Nextcloud" "$(t q_phone)" "$NC_PHONE_REGION") || return 1; NC_PHONE_REGION=$v; }
+s_upload()   { custom || return 2; local v; v=$(ask "Nextcloud" "$(t q_upload)" "$NC_UPLOAD_MAX") || return 1; NC_UPLOAD_MAX=$v; }
+s_ffmpeg()   { custom || return 2; local v; v=$(yesno_menu "$(t t_video)" "$(t q_ffmpeg)" "$INSTALL_FFMPEG") || return 1; INSTALL_FFMPEG=$v; }
+s_domain()   { local v; v=$(ask "Nextcloud" "$(t q_domain)" "$NC_DOMAIN") || return 1; NC_DOMAIN=$v; }
+s_proxy()    { local v; v=$(ask "Nextcloud" "$(t q_proxy)" "$NC_PROXY_IP") || return 1; NC_PROXY_IP=$v; }
+s_auser()    { local v; v=$(ask "Nextcloud" "$(t q_admin_user)" "$NC_ADMIN_USER") || return 1; NC_ADMIN_USER=$v; }
+s_nclang() {
+  local def=${NC_LANG_PICK:-${NC_LANGUAGE:-$UI_LANG}} v
+  case $def in en|uk|ru|de|pl|fr|es|it|other) ;; *) def=other ;; esac
+  v=$(menu "$(t t_nc_lang)" "$(t q_nc_lang)" "$def" \
+    en "English" uk "Українська" ru "Русский" de "Deutsch" \
+    pl "Polski" fr "Français" es "Español" it "Italiano" \
+    other "$(t nc_lang_other)") || return 1
+  NC_LANG_PICK=$v
+  [[ $v == other ]] || NC_LANGUAGE=$v
+}
+s_nclang_code() {
+  [[ $NC_LANG_PICK == other ]] || return 2
+  local v; v=$(ask "$(t t_nc_lang)" "$(t q_nc_lang_code)" "$NC_LANGUAGE") || return 1; NC_LANGUAGE=$v
+}
+s_im() {
+  local def=$IMAGINARY_MODE v
+  if [[ -z $def ]]; then
+    if [[ $INSTALL_IMAGINARY == yes ]]; then def=local; else def=none; fi
   fi
-
-  # --- always asked ---
-  NC_DOMAIN=$(ask "Nextcloud" "$(t q_domain)" "$NC_DOMAIN")
-  NC_PROXY_IP=$(ask "Nextcloud" "$(t q_proxy)" "$NC_PROXY_IP")
-  NC_ADMIN_USER=$(ask "Nextcloud" "$(t q_admin_user)" "$NC_ADMIN_USER")
-
-  local def_lang=${NC_LANGUAGE:-$UI_LANG}
-  case $def_lang in en|uk|ru|de|pl|fr|es|it) ;; *) def_lang=other ;; esac
-  local pick
-  pick=$(menu "$(t t_nc_lang)" "$(t q_nc_lang)" "$def_lang" \
-    en "English" \
-    uk "Українська" \
-    ru "Русский" \
-    de "Deutsch" \
-    pl "Polski" \
-    fr "Français" \
-    es "Español" \
-    it "Italiano" \
-    other "$(t nc_lang_other)")
-  if [[ $pick == other ]]; then
-    NC_LANGUAGE=$(ask "$(t t_nc_lang)" "$(t q_nc_lang_code)" "${NC_LANGUAGE}")
-  else
-    NC_LANGUAGE=$pick
-  fi
-
-  local def_im=$IMAGINARY_MODE
-  if [[ -z $def_im ]]; then
-    if [[ $INSTALL_IMAGINARY == yes ]]; then def_im=local; else def_im=none; fi
-  fi
-  IMAGINARY_MODE=$(menu "$(t t_imaginary_menu)" "$(t im_text)" "$def_im" \
-    local    "$(t im_local)" \
-    external "$(t im_external)" \
-    none     "$(t im_none)")
-  if [[ $IMAGINARY_MODE == external ]]; then
-    IMAGINARY_URL=$(ask "Imaginary" "$(t q_im_url)" "$IMAGINARY_URL")
-  fi
-
-  if yesno "OnlyOffice" "$(t q_oo)"; then
-    INSTALL_ONLYOFFICE=yes
-    OO_DOMAIN=$(ask "OnlyOffice" "$(t q_oo_domain "$OO_PORT")" "$OO_DOMAIN")
-    if [[ $mode == custom ]]; then
-      OO_IMAGE=$(ask "OnlyOffice" "$(t q_oo_image)" "$OO_IMAGE")
-      OO_PORT=$(ask "OnlyOffice" "$(t q_oo_port)" "$OO_PORT")
-    fi
-  else
-    INSTALL_ONLYOFFICE=no
-  fi
-
-  # --- confirm ---
-  local none summary oo_val
+  v=$(menu "$(t t_imaginary_menu)" "$(t im_text)" "$def" \
+    local "$(t im_local)" external "$(t im_external)" none "$(t im_none)") || return 1
+  IMAGINARY_MODE=$v
+}
+s_im_url()   { [[ $IMAGINARY_MODE == external ]] || return 2; local v; v=$(ask "Imaginary" "$(t q_im_url)" "$IMAGINARY_URL") || return 1; IMAGINARY_URL=$v; }
+s_oo()       { local v; v=$(yesno_menu "OnlyOffice" "$(t q_oo)" "$INSTALL_ONLYOFFICE") || return 1; INSTALL_ONLYOFFICE=$v; }
+s_oo_domain(){ [[ $INSTALL_ONLYOFFICE == yes ]] || return 2; local v; v=$(ask "OnlyOffice" "$(t q_oo_domain "$OO_PORT")" "$OO_DOMAIN") || return 1; OO_DOMAIN=$v; }
+s_oo_image() { custom && [[ $INSTALL_ONLYOFFICE == yes ]] || return 2; local v; v=$(ask "OnlyOffice" "$(t q_oo_image)" "$OO_IMAGE") || return 1; OO_IMAGE=$v; }
+s_oo_port()  { custom && [[ $INSTALL_ONLYOFFICE == yes ]] || return 2; local v; v=$(ask "OnlyOffice" "$(t q_oo_port)" "$OO_PORT") || return 1; OO_PORT=$v; }
+s_summary() {
+  local none summary oo_val im_val
   none=$(t none)
-  oo_val=$INSTALL_ONLYOFFICE${OO_DOMAIN:+ (${OO_DOMAIN})}
+  oo_val=$INSTALL_ONLYOFFICE
+  [[ $INSTALL_ONLYOFFICE == yes && -n $OO_DOMAIN ]] && oo_val+=" (${OO_DOMAIN})"
+  im_val=$IMAGINARY_MODE
+  [[ $IMAGINARY_MODE == external ]] && im_val+=" (${IMAGINARY_URL})"
   summary="$(t sum_ct "$CTID" "$CT_HOSTNAME" "$CT_CORES" "$CT_RAM")
 $(t sum_disks "$CT_STORAGE" "$CT_DISK" "$DATA_STORAGE" "$DATA_SIZE" "$DATA_PATH")
 $(t sum_net "$CT_BRIDGE" "${CT_IP}${CT_GW:+ gw ${CT_GW}}")
@@ -1454,13 +1469,26 @@ $(t sum_net "$CT_BRIDGE" "${CT_IP}${CT_GW:+ gw ${CT_GW}}")
 $(t sum_nc "$NC_VERSION" "${NC_DOMAIN:-$none}" "${NC_PROXY_IP:-$none}")
 $(t sum_admin "$NC_ADMIN_USER")
 $(t sum_lang "$NC_LANGUAGE")
-$(t sum_im "${IMAGINARY_MODE}${IMAGINARY_URL:+ (${IMAGINARY_URL})}" "$INSTALL_FFMPEG")
+$(t sum_im "$im_val" "$INSTALL_FFMPEG")
 $(t sum_oo "$oo_val")
 $(t sum_auto)
 
 $(t sum_q)"
-  whiptail --backtitle "$APP LXC" --title "$(t t_summary)" \
-    --yes-button "$(t b_yes)" --no-button "$(t b_no)" --yesno "$summary" 21 80 || cancel
+  _wt --title "$(t t_summary)" --yes-button "$(t b_create)" --no-button "$(t b_back)" \
+    --yesno "$summary" 22 80
+}
+
+collect_settings() {
+  [[ -n $CTID ]] || CTID=$(pvesh get /cluster/nextid)
+  [[ -n $CT_STORAGE ]] || CT_STORAGE=$(pvesm status -content rootdir 2>/dev/null | awk 'NR>1 && $3=="active" && !f {print $1; f=1}')
+  [[ -n $DATA_STORAGE ]] || DATA_STORAGE=$CT_STORAGE
+  [[ -n $NC_LANGUAGE ]] || NC_LANGUAGE=""
+  MODE=${MODE:-default}
+  wizard s_lang s_mode \
+    s_ctid s_hostname s_cores s_ram s_swap s_storage s_disk s_dstorage s_dsize s_dpath s_tags \
+    s_bridge s_ip s_gw s_dns s_version s_apass s_phone s_upload s_ffmpeg \
+    s_domain s_proxy s_auser s_nclang s_nclang_code s_im s_im_url \
+    s_oo s_oo_domain s_oo_image s_oo_port s_summary
 }
 
 validate() {
@@ -2010,9 +2038,8 @@ set_notes() {
 # ---------- main ----------------------------------------------------------------
 main() {
   preflight
-  choose_language
-  header
   collect_settings
+  header
   validate
   get_template
   create_ct
