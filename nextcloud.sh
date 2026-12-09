@@ -1796,7 +1796,9 @@ step_config() {
 }
 step_cron() {
   occ background:cron
-  echo "*/5 * * * * php -f /var/www/nextcloud/cron.php" | crontab -u www-data -
+  # flock: never two cron.php at once (parallel runs collide in the DB, e.g. "duplicate key ... class_index")
+  echo "*/5 * * * * flock -n /tmp/nextcloud-cron.lock php -f /var/www/nextcloud/cron.php" | crontab -u www-data -
+  systemctl enable --now cron
 }
 step_docker() {
   "${APT[@]}" install docker.io
@@ -1890,9 +1892,13 @@ EOF
   echo "*/2 * * * * root /usr/local/bin/nc-onlyoffice-check" >/etc/cron.d/nc-onlyoffice-check
 }
 step_dbmaint() {
-  # fresh install: only indices; 'maintenance:repair --include-expensive' is meant for upgrades and
-  # just fills the log with harmless "Preview migration skipped" / "updater backup" warnings here
   occ db:add-missing-indices
+  # runs the pending mimetype migrations (otherwise "Mimetype migrations available" in Overview);
+  # its harmless "Preview migration skipped" warnings are cleared from the log in step_finish
+  occ maintenance:repair --include-expensive
+  # AppAPI (external Ex-Apps) needs a separate Docker deploy daemon; disable it until it is wanted
+  # (otherwise "AppAPI deploy daemon is not registered" in Overview). Enable later: occ app:enable app_api
+  occ app:disable app_api || true
 }
 step_upgrades() { dpkg-reconfigure -f noninteractive unattended-upgrades; }
 step_finish() {
@@ -1911,6 +1917,10 @@ OnlyOffice JWT hdr:   ${OO_JWT_HEADER}
 EOF
   fi
   chmod 600 /root/nextcloud-credentials.txt
+  # first background-job run right away (otherwise "last job ran 56 years ago" until cron fires)
+  sudo -u www-data flock -w 300 /tmp/nextcloud-cron.lock php -f /var/www/nextcloud/cron.php || true
+  # start with a clean Nextcloud log: the install steps only leave harmless warnings there
+  : >"${DATA_PATH}/nextcloud.log"
   "${APT[@]}" autoremove
   apt-get -y clean
 }
