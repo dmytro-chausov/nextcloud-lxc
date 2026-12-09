@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/Redis-cache-DC382D?style=flat&logo=redis&logoColor=white"/>
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat"/>
   <br/><br/>
-  <a href="https://paypal.me/dmytrochausov"><img src="https://img.shields.io/badge/☕_Buy_me_a_coffee-PayPal-FFDD00?style=for-the-badge&logo=paypal&logoColor=black"/></a>
+  <a href="https://paypal.me/dmytrochausov"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="Buy me a coffee"/></a>
 </div>
 
 ---
@@ -157,7 +157,7 @@ and add `xx` to the menu in `choose_language()`. Missing keys fall back to Engli
 
 If this script saved you some time, you can buy me a coffee ☕
 
-[![PayPal](https://img.shields.io/badge/PayPal-Buy_me_a_coffee-FFDD00?style=flat&logo=paypal&logoColor=black)](https://paypal.me/dmytrochausov)
+<a href="https://paypal.me/dmytrochausov"><img src="https://img.shields.io/badge/PayPal-Donate-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="Donate with PayPal"/></a>
 
 A ⭐ on GitHub helps too!
 
