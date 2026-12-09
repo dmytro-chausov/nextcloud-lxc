@@ -1762,6 +1762,12 @@ step_apache() {
 <VirtualHost *:80>
   ServerName ${NC_DOMAIN:-localhost}
   DocumentRoot /var/www/nextcloud
+  # large/slow uploads: no body size limit (Apache 2.4.53+ defaults to 1 GiB) and long timeouts
+  LimitRequestBody 0
+  Timeout 3600
+  <IfModule reqtimeout_module>
+    RequestReadTimeout header=20-40,MinRate=500 body=0
+  </IfModule>
   <Directory /var/www/nextcloud/>
     Require all granted
     AllowOverride All
@@ -1799,17 +1805,25 @@ step_config() {
   if [[ -n $NC_DOMAIN ]]; then
     occ config:system:set trusted_domains 2 --value="$NC_DOMAIN"
     occ config:system:set overwrite.cli.url --value="https://${NC_DOMAIN}"
+    occ config:system:set overwritehost --value="$NC_DOMAIN"
   fi
+  # like the production instance: trash kept at least 7 and at most 14 days, log only errors
+  occ config:system:set trashbin_retention_obligation --value="7, 14"
+  occ config:system:set loglevel --value=3 --type=integer
   if [[ -n $NC_PROXY_IP ]]; then
     occ config:system:set trusted_proxies 0 --value="$NC_PROXY_IP"
     occ config:system:set overwriteprotocol --value=https
   fi
+  # caching like the proven production setup: APCu for the local cache, Redis only for file locking
   occ config:system:set memcache.local --value='\OC\Memcache\APCu'
-  occ config:system:set memcache.distributed --value='\OC\Memcache\Redis'
+  occ config:system:set filelocking.enabled --value=true --type=boolean
   occ config:system:set memcache.locking --value='\OC\Memcache\Redis'
   occ config:system:set redis host --value=localhost
   occ config:system:set redis port --value=6379 --type=integer
   occ config:system:set maintenance_window_start --value=1 --type=integer
+  # temp files on the data volume, not in /tmp (tmpfs = container RAM)
+  mkdir -p "${DATA_PATH}/tmp" && chown www-data:www-data "${DATA_PATH}/tmp" && chmod 750 "${DATA_PATH}/tmp"
+  occ config:system:set tempdirectory --value="${DATA_PATH}/tmp"
   # Snowflake IDs (Nextcloud 33+): unique server id 0..1023, derived from the container ID
   occ config:system:set serverid --value=$(( SERVER_ID % 1024 )) --type=integer
   if [[ -n $NC_PHONE_REGION ]]; then occ config:system:set default_phone_region --value="$NC_PHONE_REGION"; fi

@@ -56,7 +56,7 @@ At the end you get the URL and admin password. They are also saved inside the co
 | Web | Apache 2.4.66 + mod_php, `.htaccess` enabled |
 | PHP | 8.5.4 from Ubuntu, OPcache tuned, `memory_limit` 1G (configurable), large uploads |
 | Database | PostgreSQL 18.7 (Ubuntu package), random password |
-| Cache | APCu (local), Redis 8.0.5 (distributed + file locking) |
+| Cache | APCu (local cache), Redis 8.0.5 (transactional file locking) |
 | Background jobs | system cron every 5 min |
 | Data | `/mnt/nextcloud-data` on its own volume |
 | Previews | Imaginary (local Docker on 127.0.0.1:9000, or external URL) + ffmpeg |
@@ -148,6 +148,27 @@ sudo -u www-data php /var/www/nextcloud/updater/updater.phar   # update Nextclou
 ```
 
 Grow the data volume online (on the host): `pct resize <CTID> mp0 +200G`
+
+## Known issue: cancelled uploads log an error
+
+> [!WARNING]
+> If you **cancel** a large upload in the web interface, Nextcloud logs an error like:
+>
+> `BadRequest: Expected filesize of 104857600 bytes but read (from Nextcloud client) and wrote (to Nextcloud storage) 8388608 bytes.`
+>
+> The chunk in flight is cut off, so the server records it as a failed write.
+> This is how Nextcloud itself handles cancelled uploads, not a problem with this
+> installer. Uploads that run to the end complete without errors.
+
+The entry also shows up as an "errors in the log" warning under
+**Administration settings → Overview**. To clear it:
+
+```bash
+pct exec <CTID> -- truncate -s 0 /mnt/nextcloud-data/nextcloud.log
+```
+
+(Use your data path if you changed `DATA_PATH`.) Upstream report:
+[nextcloud/server#11812](https://github.com/nextcloud/server/issues/11812).
 
 ---
 
