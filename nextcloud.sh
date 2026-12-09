@@ -14,7 +14,15 @@
 #    CTID=201 NC_DOMAIN=cloud.example.com bash nextcloud.sh
 #
 #  Author:  dmytro-chausov (Dmytro Chausov)  https://github.com/dmytro-chausov
-#  License: MIT
+#  License: GNU General Public License v3.0 (GPL-3.0-or-later)
+#  SPDX-License-Identifier: GPL-3.0-or-later
+#
+#  Copyright (C) 2026 Dmytro Chausov
+#  This program is free software: you can redistribute it and/or modify it under
+#  the terms of the GNU General Public License as published by the Free Software
+#  Foundation, either version 3 of the License, or (at your option) any later
+#  version. It is distributed WITHOUT ANY WARRANTY; see the LICENSE file or
+#  <https://www.gnu.org/licenses/gpl-3.0.html> for details.
 # =============================================================================
 set -Eeuo pipefail
 
@@ -1704,6 +1712,15 @@ EOF
   a2dissite -q 000-default
   a2ensite -q nextcloud
   a2enmod -q rewrite headers env dir mime remoteip setenvif
+  # Ubuntu runs apache2 with ProcSubset=pid, which hides /proc/cpuinfo, /proc/meminfo,
+  # /proc/loadavg from PHP -> "Unknown Processor" and empty stats in Nextcloud's server info.
+  # Allow the non-process /proc files again; other hardening (ProtectProc=invisible etc.) stays.
+  mkdir -p /etc/systemd/system/apache2.service.d
+  cat >/etc/systemd/system/apache2.service.d/nextcloud-proc.conf <<'EOF'
+[Service]
+ProcSubset=all
+EOF
+  systemctl daemon-reload
   systemctl restart apache2
 }
 step_ncinstall() {
