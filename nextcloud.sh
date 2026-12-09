@@ -1619,11 +1619,11 @@ APT=(apt-get -y -o Dpkg::Progress-Fancy=0 -o Dpkg::Use-Pty=0 -o Dpkg::Options::=
 # run_soft "label" function|command...  -> same, but only returns the exit code
 _spin() {
   local label=$1 pid=$2 start=$SECONDS frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' i=0 last cols
-  cols=$(tput cols 2>/dev/null || echo 100)
+  cols=${TERM_COLS:-$(tput cols 2>/dev/null || echo 80)}
   while kill -0 "$pid" 2>/dev/null; do
     last=$(tail -n 1 "$LOGF" 2>/dev/null | tr -d '\r\t' | sed 's/\x1b\[[0-9;]*m//g')
     local head; head=$(printf '%s %s %3ds' "${frames:i%10:1}" "$label" $((SECONDS - start)))
-    local room=$(( cols - ${#head} - 8 ))
+    local room=$(( cols - ${#head} - 6 ))
     (( room < 0 )) && room=0
     printf '\r\e[K   \e[36m%s\e[m \e[2m%s\e[m' "$head" "${last:0:room}"
     i=$((i + 1)); sleep 0.2
@@ -1697,6 +1697,16 @@ EOF
 step_db() {
   sudo -u postgres psql -qv ON_ERROR_STOP=1 -c "CREATE USER nextcloud WITH PASSWORD '${DB_PASS}';"
   sudo -u postgres createdb -O nextcloud -T template0 -E UTF8 nextcloud
+}
+# 'latest' -> exact version number (highest nextcloud-X.Y.Z.zip in the releases index)
+resolve_nc_version() {
+  if [[ $NC_VERSION == latest ]]; then
+    local v
+    v=$(curl -fsSL https://download.nextcloud.com/server/releases/ 2>/dev/null \
+        | grep -oE 'nextcloud-[0-9]+\.[0-9]+\.[0-9]+\.zip' | sed 's/nextcloud-//; s/\.zip//' | sort -uV | tail -n 1) || true
+    [[ -n $v ]] && NC_VERSION=$v
+  fi
+  return 0
 }
 step_download() {
   local zip expected actual
@@ -1898,11 +1908,15 @@ run_step "$T_L_locale"   step_locale
 run_step "$T_L_upgrade"  step_upgrade
 run_step "$T_L_pkgs"     step_packages
 PHPV=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
-run_step "$(tr_ "$T_L_php" "$PHPV")"       step_php
-run_step "$T_L_db"                         step_db
+PHP_FULL=$(php -r 'echo PHP_VERSION;' | cut -d- -f1)
+PG_FULL=$(psql --version | awk '{print $3}')
+APACHE_FULL=$(apache2 -v 2>/dev/null | sed -n 's|^Server version: Apache/\([0-9.]*\).*|\1|p') || true
+resolve_nc_version
+run_step "$(tr_ "$T_L_php" "$PHP_FULL")"   step_php
+run_step "$T_L_db $PG_FULL"                step_db
 run_step "$(tr_ "$T_L_dl" "$NC_VERSION")"  step_download
-run_step "$T_L_apache"   step_apache
-run_step "$T_L_ncinst"   step_ncinstall
+run_step "$T_L_apache $APACHE_FULL" step_apache
+run_step "$T_L_ncinst $NC_VERSION" step_ncinstall
 run_step "$T_L_cfg"      step_config
 run_step "$T_L_cron"     step_cron
 
@@ -1971,6 +1985,7 @@ run_installer() {
     printf 'OO_JWT_HEADER=%q\n'     "$OO_JWT_HEADER"
     printf 'INSTALL_FFMPEG=%q\n'    "$INSTALL_FFMPEG"
     printf 'CT_TZ_NAME=%q\n'        "$tzname"
+    printf 'TERM_COLS=%q\n'         "$(tput cols 2>/dev/null || echo 80)"
     local k
     for k in L_locale L_upgrade L_pkgs L_php L_db L_dl L_apache L_ncinst L_cfg L_cron L_docker \
              L_im_local L_im W_im_local W_im_ext L_oo W_oo_health L_oo_app L_oo_conn \
@@ -1998,11 +2013,14 @@ run_installer() {
 
 # ---------- Proxmox notes -----------------------------------------------------
 set_notes() {
-  local ip=$1 ver php pg url
+  local ip=$1 ver php pg apv rdv url
   ver=$(pct exec "$CTID" -- sudo -u www-data php /var/www/nextcloud/occ status --output=json 2>/dev/null \
         | sed -n 's/.*"versionstring":"\([^"]*\)".*/\1/p')
-  php=$(pct exec "$CTID" -- php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || echo "?")
-  pg=$(pct exec "$CTID" -- bash -c "psql --version | awk '{print \$3}' | cut -d. -f1" 2>/dev/null || echo "?")
+  php=$(pct exec "$CTID" -- php -r 'echo PHP_VERSION;' 2>/dev/null | cut -d- -f1); php=${php:-?}
+  pg=$(pct exec "$CTID" -- bash -c "psql --version | awk '{print \$3}'" 2>/dev/null); pg=${pg:-?}
+  apv=$(pct exec "$CTID" -- bash -c "apache2 -v | sed -n 's|^Server version: Apache/\([0-9.]*\).*|\1|p'" 2>/dev/null); apv=${apv:-?}
+  rdv=$(pct exec "$CTID" -- bash -c "redis-server --version | grep -oE 'v=[0-9.]+' | cut -d= -f2" 2>/dev/null); rdv=${rdv:-?}
+  VERSIONS="Nextcloud ${ver:-?} · PHP ${php} · PostgreSQL ${pg} · Apache ${apv} · Redis ${rdv}"
   if [[ -n $NC_DOMAIN ]]; then url="https://${NC_DOMAIN}"; else url="http://${ip}"; fi
   local badge="https://img.shields.io/badge"
   local oo_html=""
@@ -2022,7 +2040,8 @@ set_notes() {
     <img src=\"${badge}/Ubuntu-26.04_LTS-E95420?style=flat&logo=ubuntu&logoColor=white\"/>
     <img src=\"${badge}/PHP-${php}-777BB4?style=flat&logo=php&logoColor=white\"/>
     <img src=\"${badge}/PostgreSQL-${pg}-4169E1?style=flat&logo=postgresql&logoColor=white\"/>
-    <img src=\"${badge}/Redis-cache-DC382D?style=flat&logo=redis&logoColor=white\"/>
+    <img src=\"${badge}/Apache-${apv}-D22128?style=flat&logo=apache&logoColor=white\"/>
+    <img src=\"${badge}/Redis-${rdv}-DC382D?style=flat&logo=redis&logoColor=white\"/>
   </p>${oo_html}
   <p>
     <img src=\"https://cdn.simpleicons.org/github/white\" width=\"14\" style=\"vertical-align: middle;\"/> <a href=\"${REPO_URL}\" target=\"_blank\">GitHub</a> &nbsp;
@@ -2088,7 +2107,8 @@ main() {
     printf '%s%*s' "$l" $(( 18 - ${#l} > 1 ? 18 - ${#l} : 1 )) ''
   }
   echo
-  printf '%s%s  %s%s\n\n' "$GN" "$BD" "$(t f_ready)" "$CL"
+  printf '%s%s  %s%s\n' "$GN" "$BD" "$(t f_ready)" "$CL"
+  printf '  %s%s%s\n\n' "$DM" "${VERSIONS:-}" "$CL"
   printf '  %s%shttp://%s%s\n' "$(pad "$(t f_lan)")" "$BL" "$ip" "$CL"
   if [[ -n $NC_DOMAIN ]]; then
     printf '  %s%shttps://%s%s  %s\n' "$(pad "$(t f_public)")" "$BL" "$NC_DOMAIN" "$CL" "$(t f_proxy_hint "$ip")"
