@@ -1987,7 +1987,7 @@ set_notes() {
     <img src=\"https://cdn.simpleicons.org/readthedocs/white\" width=\"14\" style=\"vertical-align: middle;\"/> <a href=\"https://docs.nextcloud.com/server/stable/admin_manual/\" target=\"_blank\">Docs</a>
   </p>
   <p style=\"font-size: 13px;\">🏠 <code>${ip}</code> · 📁 <code>${DATA_PATH}</code></p>
-  <p><a href=\"${DONATE_URL}\" target=\"_blank\"><img src=\"${badge}/Buy_me_a_coffee-PayPal-FFDD00?style=flat&logo=paypal&logoColor=black\"/></a></p>
+  <p><a href=\"${DONATE_URL}\" target=\"_blank\"><img src=\"${badge}/Buy%20me%20a%20coffee-PayPal-00457C?style=flat&logo=paypal&logoColor=white\"/></a></p>
   <p style=\"font-size: 12px; opacity: 0.7;\">powered by <a href=\"https://github.com/${GITHUB_USER}\" target=\"_blank\">${AUTHOR}</a></p>
 </div>" >/dev/null
 }
