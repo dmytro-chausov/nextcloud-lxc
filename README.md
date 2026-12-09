@@ -31,7 +31,7 @@ First you pick the **installer language** — 🇬🇧 English, 🇺🇦 Укр�
 Then you choose **Default** or **Custom**:
 
 - **Default** — standard container (next free ID, 4 CPU, 4 GiB RAM, DHCP); you only answer the Nextcloud questions: domain, proxy IP, admin name, Nextcloud language, Imaginary, OnlyOffice (+ its domain).
-- **Custom** — additionally asks ID, hostname, CPU/RAM/swap, storages and sizes, data path, tags, network, Nextcloud version, admin password, phone region, upload limit, ffmpeg, OnlyOffice image and port.
+- **Custom** — additionally asks ID, hostname, CPU/RAM/swap, storages and sizes, data path, tags, network, Nextcloud version, admin password, phone region, upload limit, PHP memory, ffmpeg, OnlyOffice image and port.
 
 A summary is shown before anything is created; Esc/Cancel aborts without changes. Then the script:
 
@@ -54,7 +54,7 @@ At the end you get the URL and admin password. They are also saved inside the co
 |---|---|
 | OS | Ubuntu 26.04 LTS, unprivileged LXC, `nesting=1` |
 | Web | Apache 2.4.66 + mod_php, `.htaccess` enabled |
-| PHP | 8.5.4 from Ubuntu, OPcache tuned, 1G memory, large uploads |
+| PHP | 8.5.4 from Ubuntu, OPcache tuned, `memory_limit` 1G (configurable), large uploads |
 | Database | PostgreSQL 18.7 (Ubuntu package), random password |
 | Cache | APCu (local), Redis 8.0.5 (distributed + file locking) |
 | Background jobs | system cron every 5 min |
@@ -92,6 +92,7 @@ bash nextcloud.sh
 | `NC_PHONE_REGION` | – | `default_phone_region` |
 | `NC_LANGUAGE` | installer language | Default Nextcloud language (`en`, `uk`, `ru`, `de`, `pl`, `fr`, `es`, `it` or any code like `pt_BR`); also sets the matching date/number locale |
 | `NC_UPLOAD_MAX` | `16G` | PHP upload limit per request |
+| `NC_PHP_MEMORY` | `1G` | PHP `memory_limit` (e.g. `512M`, `2G`) |
 | `IMAGINARY_MODE` | `local` | `local` (Docker in the LXC), `external` (existing Imaginary) or `none` |
 | `IMAGINARY_URL` | – | For `external`, e.g. `http://192.168.1.10:9000` |
 | `INSTALL_ONLYOFFICE` | `yes` | OnlyOffice Document Server in Docker inside the LXC |

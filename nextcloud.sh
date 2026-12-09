@@ -49,6 +49,7 @@ APP="Nextcloud"
 : "${NC_ADMIN_PASS:=}"       # empty = generate
 : "${NC_PHONE_REGION:=}"     # ISO 3166-1, e.g. GB, DE, UA
 : "${NC_UPLOAD_MAX:=16G}"
+: "${NC_PHP_MEMORY:=1G}"     # PHP memory_limit (e.g. 512M, 1G, 2G)
 : "${NC_LANGUAGE:=}"         # Nextcloud default language: en, uk, de, pl, fr, ... (empty = installer language)
 MODE="" NC_LANG_PICK=""      # wizard state
 : "${IMAGINARY_MODE:=}"       # local (Docker in this LXC) | external | none
@@ -214,6 +215,9 @@ declare -A I18N_en=(
   [f_donate]="Like it? Buy me a coffee:"
   [b_back]="Back"
   [b_create]="Create"
+  [q_php_mem]="PHP memory limit per request (memory_limit, e.g. 512M, 1G, 2G):"
+  [sum_php_mem]="PHP memory_limit: %s"
+  [e_php_mem]="Invalid PHP memory value: %s (use e.g. 512M or 2G)"
 )
 
 # shellcheck disable=SC2034
@@ -350,6 +354,9 @@ declare -A I18N_ru=(
   [f_donate]="Понравилось? Угостите кофе:"
   [b_back]="Назад"
   [b_create]="Создать"
+  [q_php_mem]="Лимит памяти PHP на запрос (memory_limit, например 512M, 1G, 2G):"
+  [sum_php_mem]="PHP memory_limit: %s"
+  [e_php_mem]="Неверное значение памяти PHP: %s (например 512M или 2G)"
 )
 
 # shellcheck disable=SC2034
@@ -486,6 +493,9 @@ declare -A I18N_uk=(
   [f_donate]="Сподобалось? Пригостіть кавою:"
   [b_back]="Назад"
   [b_create]="Створити"
+  [q_php_mem]="Ліміт пам'яті PHP на запит (memory_limit, наприклад 512M, 1G, 2G):"
+  [sum_php_mem]="PHP memory_limit: %s"
+  [e_php_mem]="Невірне значення пам'яті PHP: %s (наприклад 512M або 2G)"
 )
 
 # shellcheck disable=SC2034
@@ -622,6 +632,9 @@ declare -A I18N_de=(
   [f_donate]="Gefällt es dir? Spendier mir einen Kaffee:"
   [b_back]="Zurück"
   [b_create]="Erstellen"
+  [q_php_mem]="PHP-Speicherlimit pro Anfrage (memory_limit, z. B. 512M, 1G, 2G):"
+  [sum_php_mem]="PHP memory_limit: %s"
+  [e_php_mem]="Ungültiger PHP-Speicherwert: %s (z. B. 512M oder 2G)"
 )
 
 # shellcheck disable=SC2034
@@ -778,6 +791,9 @@ declare -A I18N_pl=(
   [f_donate]="Podoba się? Postaw mi kawę:"
   [b_back]="Wstecz"
   [b_create]="Utwórz"
+  [q_php_mem]="Limit pamięci PHP na żądanie (memory_limit, np. 512M, 1G, 2G):"
+  [sum_php_mem]="PHP memory_limit: %s"
+  [e_php_mem]="Nieprawidłowa wartość pamięci PHP: %s (np. 512M lub 2G)"
 )
 
 # shellcheck disable=SC2034
@@ -934,6 +950,9 @@ declare -A I18N_fr=(
   [f_donate]="Ça vous plaît ? Offrez-moi un café :"
   [b_back]="Retour"
   [b_create]="Créer"
+  [q_php_mem]="Limite mémoire PHP par requête (memory_limit, ex. 512M, 1G, 2G) :"
+  [sum_php_mem]="PHP memory_limit : %s"
+  [e_php_mem]="Valeur mémoire PHP invalide : %s (ex. 512M ou 2G)"
 )
 
 # shellcheck disable=SC2034
@@ -1090,6 +1109,9 @@ declare -A I18N_es=(
   [f_donate]="¿Te gusta? Invítame a un café:"
   [b_back]="Atrás"
   [b_create]="Crear"
+  [q_php_mem]="Límite de memoria de PHP por solicitud (memory_limit, p. ej. 512M, 1G, 2G):"
+  [sum_php_mem]="PHP memory_limit: %s"
+  [e_php_mem]="Valor de memoria PHP no válido: %s (p. ej. 512M o 2G)"
 )
 
 # shellcheck disable=SC2034
@@ -1246,6 +1268,9 @@ declare -A I18N_it=(
   [f_donate]="Ti piace? Offrimi un caffè:"
   [b_back]="Indietro"
   [b_create]="Crea"
+  [q_php_mem]="Limite di memoria PHP per richiesta (memory_limit, es. 512M, 1G, 2G):"
+  [sum_php_mem]="PHP memory_limit: %s"
+  [e_php_mem]="Valore di memoria PHP non valido: %s (es. 512M o 2G)"
 )
 
 : "${UI_LANG:=}"
@@ -1423,6 +1448,7 @@ s_version()  { custom || return 2; local v; v=$(ask "Nextcloud" "$(t q_version)"
 s_apass()    { custom || return 2; local v; v=$(ask "Nextcloud" "$(t q_admin_pass)" "$NC_ADMIN_PASS") || return 1; NC_ADMIN_PASS=$v; }
 s_phone()    { custom || return 2; local v; v=$(ask "Nextcloud" "$(t q_phone)" "$NC_PHONE_REGION") || return 1; NC_PHONE_REGION=$v; }
 s_upload()   { custom || return 2; local v; v=$(ask "Nextcloud" "$(t q_upload)" "$NC_UPLOAD_MAX") || return 1; NC_UPLOAD_MAX=$v; }
+s_phpmem()   { custom || return 2; local v; v=$(ask "PHP" "$(t q_php_mem)" "$NC_PHP_MEMORY") || return 1; NC_PHP_MEMORY=$v; }
 s_ffmpeg()   { custom || return 2; local v; v=$(yesno_menu "$(t t_video)" "$(t q_ffmpeg)" "$INSTALL_FFMPEG") || return 1; INSTALL_FFMPEG=$v; }
 s_domain()   { local v; v=$(ask "Nextcloud" "$(t q_domain)" "$NC_DOMAIN") || return 1; NC_DOMAIN=$v; }
 s_proxy()    { local v; v=$(ask "Nextcloud" "$(t q_proxy)" "$NC_PROXY_IP") || return 1; NC_PROXY_IP=$v; }
@@ -1469,13 +1495,14 @@ $(t sum_net "$CT_BRIDGE" "${CT_IP}${CT_GW:+ gw ${CT_GW}}")
 $(t sum_nc "$NC_VERSION" "${NC_DOMAIN:-$none}" "${NC_PROXY_IP:-$none}")
 $(t sum_admin "$NC_ADMIN_USER")
 $(t sum_lang "$NC_LANGUAGE")
+$(t sum_php_mem "$NC_PHP_MEMORY")
 $(t sum_im "$im_val" "$INSTALL_FFMPEG")
 $(t sum_oo "$oo_val")
 $(t sum_auto)
 
 $(t sum_q)"
   _wt --title "$(t t_summary)" --yes-button "$(t b_create)" --no-button "$(t b_back)" \
-    --yesno "$summary" 22 80
+    --yesno "$summary" 23 80
 }
 
 collect_settings() {
@@ -1486,7 +1513,7 @@ collect_settings() {
   MODE=${MODE:-default}
   wizard s_lang s_mode \
     s_ctid s_hostname s_cores s_ram s_swap s_storage s_disk s_dstorage s_dsize s_dpath s_tags \
-    s_bridge s_ip s_gw s_dns s_version s_apass s_phone s_upload s_ffmpeg \
+    s_bridge s_ip s_gw s_dns s_version s_apass s_phone s_upload s_phpmem s_ffmpeg \
     s_domain s_proxy s_auser s_nclang s_nclang_code s_im s_im_url \
     s_oo s_oo_domain s_oo_image s_oo_port s_summary
 }
@@ -1507,6 +1534,8 @@ validate() {
   [[ $NC_VERSION == latest || $NC_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { msg_error "$(t e_version "$NC_VERSION")"; exit 1; }
   [[ -n $NC_ADMIN_PASS ]] || NC_ADMIN_PASS=$(gen_pass 20)
   [[ -n $NC_LANGUAGE ]] || NC_LANGUAGE=${UI_LANG:-en}
+  NC_PHP_MEMORY=${NC_PHP_MEMORY^^}
+  [[ $NC_PHP_MEMORY =~ ^[0-9]+[MG]$ || $NC_PHP_MEMORY == -1 ]] || { msg_error "$(t e_php_mem "$NC_PHP_MEMORY")"; exit 1; }
   [[ $NC_LANGUAGE =~ ^[a-z]{2,3}(_[A-Za-z]{2,4})?$ ]] || { msg_error "$(t e_lang "$NC_LANGUAGE")"; exit 1; }
   if [[ -z $IMAGINARY_MODE ]]; then
     if [[ $INSTALL_IMAGINARY == yes ]]; then IMAGINARY_MODE=local; else IMAGINARY_MODE=none; fi
@@ -1676,7 +1705,7 @@ step_packages() {
 }
 step_php() {
   cat >"/etc/php/$PHPV/mods-available/nextcloud.ini" <<EOF
-memory_limit = 1G
+memory_limit = ${NC_PHP_MEMORY}
 upload_max_filesize = ${NC_UPLOAD_MAX}
 post_max_size = ${NC_UPLOAD_MAX}
 max_execution_time = 3600
@@ -1996,6 +2025,7 @@ run_installer() {
     printf 'NC_ADMIN_PASS=%q\n'     "$NC_ADMIN_PASS"
     printf 'NC_PHONE_REGION=%q\n'   "$NC_PHONE_REGION"
     printf 'NC_UPLOAD_MAX=%q\n'     "$NC_UPLOAD_MAX"
+    printf 'NC_PHP_MEMORY=%q\n'     "$NC_PHP_MEMORY"
     printf 'NC_LANGUAGE=%q\n'       "$NC_LANGUAGE"
     printf 'SERVER_ID=%q\n'         "$CTID"
     printf 'DATA_PATH=%q\n'         "$DATA_PATH"
