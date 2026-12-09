@@ -147,7 +147,7 @@ Grow the data volume online (on the host): `pct resize <CTID> mp0 +200G`
 
 ## Adding a language
 
-All texts live in dictionaries `I18N_en`, `I18N_ru`, ... at the top of `nextcloud.sh`.
+All texts live in dictionaries `I18N_en`, `I18N_uk`, ... at the top of `nextcloud.sh`.
 Copy `I18N_en`, translate the values (keep `%s` placeholders and `\n`), name it `I18N_xx`
 and add `xx` to the menu in `choose_language()`. Missing keys fall back to English.
 
