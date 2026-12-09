@@ -22,6 +22,7 @@ SCRIPT_VERSION="1.0.0"
 AUTHOR="dmytro-chausov"
 GITHUB_USER="dmytro-chausov"
 REPO_URL="https://github.com/${GITHUB_USER}/nextcloud-lxc"
+DONATE_URL="https://paypal.me/dmytrochausov"   # PayPal.me link for "buy me a coffee"
 APP="Nextcloud"
 
 # ---------- defaults (override via environment) ------------------------------
@@ -205,6 +206,7 @@ declare -A I18N_en=(
   [q_nc_lang_code]="Nextcloud language code (e.g. it, nl, pt_BR, zh_CN):"
   [sum_lang]="Nextcloud language: %s"
   [e_lang]="Invalid language code: %s"
+  [f_donate]="Like it? Buy me a coffee:"
 )
 
 # shellcheck disable=SC2034
@@ -338,6 +340,7 @@ declare -A I18N_ru=(
   [q_nc_lang_code]="Код языка Nextcloud (например it, nl, pt_BR, zh_CN):"
   [sum_lang]="Язык Nextcloud: %s"
   [e_lang]="Неверный код языка: %s"
+  [f_donate]="Понравилось? Угостите кофе:"
 )
 
 # shellcheck disable=SC2034
@@ -471,6 +474,7 @@ declare -A I18N_uk=(
   [q_nc_lang_code]="Код мови Nextcloud (наприклад it, nl, pt_BR, zh_CN):"
   [sum_lang]="Мова Nextcloud: %s"
   [e_lang]="Невірний код мови: %s"
+  [f_donate]="Сподобалось? Пригостіть кавою:"
 )
 
 # shellcheck disable=SC2034
@@ -604,6 +608,7 @@ declare -A I18N_de=(
   [q_nc_lang_code]="Nextcloud-Sprachcode (z. B. it, nl, pt_BR, zh_CN):"
   [sum_lang]="Nextcloud-Sprache: %s"
   [e_lang]="Ungültiger Sprachcode: %s"
+  [f_donate]="Gefällt es dir? Spendier mir einen Kaffee:"
 )
 
 # shellcheck disable=SC2034
@@ -757,6 +762,7 @@ declare -A I18N_pl=(
   [q_nc_lang_code]="Kod języka Nextcloud (np. it, nl, pt_BR, zh_CN):"
   [sum_lang]="Język Nextcloud: %s"
   [e_lang]="Nieprawidłowy kod języka: %s"
+  [f_donate]="Podoba się? Postaw mi kawę:"
 )
 
 # shellcheck disable=SC2034
@@ -910,6 +916,7 @@ declare -A I18N_fr=(
   [q_nc_lang_code]="Code de langue Nextcloud (ex. it, nl, pt_BR, zh_CN) :"
   [sum_lang]="Langue de Nextcloud : %s"
   [e_lang]="Code de langue invalide : %s"
+  [f_donate]="Ça vous plaît ? Offrez-moi un café :"
 )
 
 # shellcheck disable=SC2034
@@ -1063,6 +1070,7 @@ declare -A I18N_es=(
   [q_nc_lang_code]="Código de idioma de Nextcloud (p. ej. it, nl, pt_BR, zh_CN):"
   [sum_lang]="Idioma de Nextcloud: %s"
   [e_lang]="Código de idioma no válido: %s"
+  [f_donate]="¿Te gusta? Invítame a un café:"
 )
 
 # shellcheck disable=SC2034
@@ -1216,6 +1224,7 @@ declare -A I18N_it=(
   [q_nc_lang_code]="Codice lingua di Nextcloud (es. nl, pt_BR, zh_CN):"
   [sum_lang]="Lingua di Nextcloud: %s"
   [e_lang]="Codice lingua non valido: %s"
+  [f_donate]="Ti piace? Offrimi un caffè:"
 )
 
 : "${UI_LANG:=}"
@@ -1274,7 +1283,7 @@ header() {
     n=$((n + 1))
   done
 
-  local w=76 dim=$'\e[2m' acc=$'\e[1;38;5;45m' mag=$'\e[1;38;5;213m' rst=$'\e[0m'
+  local w=76 dim=$'\e[2m' acc=$'\e[1;38;5;45m' mag=$'\e[1;38;5;213m' ylw=$'\e[1;33m' rst=$'\e[0m'
   local bar; bar=$(printf '─%.0s' $(seq 1 "$w"))
   # row "left plain" "left coloured" ["right plain" "right coloured"]
   row() {
@@ -1293,6 +1302,8 @@ header() {
   row "" ""
   row "▸ powered by ${AUTHOR}" "${mag}▸${rst} ${dim}powered by${rst} ${mag}${AUTHOR}${rst}" \
       "${REPO_URL#https://}" "${dim}${REPO_URL#https://}${rst}"
+  row "▸ buy me a coffee" "${mag}▸${rst} ${dim}buy me a coffee${rst}" \
+      "${DONATE_URL#https://}" "${ylw}${DONATE_URL#https://}${rst}"
   printf '  %s╰%s╯%s\n\n' "$dim" "$bar" "$rst"
 }
 
@@ -1976,6 +1987,7 @@ set_notes() {
     <img src=\"https://cdn.simpleicons.org/readthedocs/white\" width=\"14\" style=\"vertical-align: middle;\"/> <a href=\"https://docs.nextcloud.com/server/stable/admin_manual/\" target=\"_blank\">Docs</a>
   </p>
   <p style=\"font-size: 13px;\">🏠 <code>${ip}</code> · 📁 <code>${DATA_PATH}</code></p>
+  <p><a href=\"${DONATE_URL}\" target=\"_blank\"><img src=\"${badge}/Buy_me_a_coffee-PayPal-FFDD00?style=flat&logo=paypal&logoColor=black\"/></a></p>
   <p style=\"font-size: 12px; opacity: 0.7;\">powered by <a href=\"https://github.com/${GITHUB_USER}\" target=\"_blank\">${AUTHOR}</a></p>
 </div>" >/dev/null
 }
@@ -2052,7 +2064,8 @@ main() {
   printf '  %s %s/root/nextcloud-credentials.txt%s\n' "$(t f_creds)" "$YW" "$CL"
   printf '  %s %s/var/log/nextcloud-install.log%s\n' "$(t f_log)" "$YW" "$CL"
   printf '  occ:  pct exec %s -- sudo -u www-data php /var/www/nextcloud/occ status\n\n' "$CTID"
-  printf '  %spowered by%s %s%s%s %s· %s%s\n\n' "$DM" "$CL" "$MG" "$AUTHOR" "$CL" "$DM" "${REPO_URL#https://}" "$CL"
+  printf '  %spowered by%s %s%s%s %s· %s%s\n' "$DM" "$CL" "$MG" "$AUTHOR" "$CL" "$DM" "${REPO_URL#https://}" "$CL"
+  printf '  ☕ %s %s%s%s\n\n' "$(t f_donate)" "$YW" "${DONATE_URL#https://}" "$CL"
 }
 
 main "$@"
