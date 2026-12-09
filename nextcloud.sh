@@ -65,6 +65,9 @@ APP="Nextcloud"
 : "${OO_DOMAIN:=}"           # public domain for OnlyOffice, e.g. office.example.com
 : "${OO_PORT:=8080}"         # port on the LXC IP that your reverse proxy forwards to
 : "${OO_JWT_SECRET:=}"       # empty = generate
+# JWT header: NOT the standard "Authorization" - reverse proxies (NPM access lists, basic auth, SSO)
+# and web servers often rewrite or drop it, which breaks the signed requests between OnlyOffice and Nextcloud
+: "${OO_JWT_HEADER:=AuthorizationJwt}"
 : "${INSTALL_FFMPEG:=yes}"   # video thumbnails
 : "${CT_TAGS:=nextcloud;cloud;ubuntu;postgresql}"  # Proxmox tags, separated by ;
 
@@ -1793,7 +1796,7 @@ step_oo_start() {
   mkdir -p /opt/onlyoffice/{data,logs,lib,db}
   docker run -d --name onlyoffice --restart always \
     -p "${OO_PORT}:80" \
-    -e JWT_ENABLED=true -e JWT_SECRET="$OO_JWT_SECRET" -e JWT_HEADER=Authorization \
+    -e JWT_ENABLED=true -e JWT_SECRET="$OO_JWT_SECRET" -e JWT_HEADER="$OO_JWT_HEADER" \
     -e ALLOW_PRIVATE_IP_ADDRESS=true \
     -v /opt/onlyoffice/data:/var/www/onlyoffice/Data \
     -v /opt/onlyoffice/logs:/var/log/onlyoffice \
@@ -1819,7 +1822,7 @@ step_oo_app() {
   occ config:app:set onlyoffice DocumentServerInternalUrl --value="http://127.0.0.1:${OO_PORT}/"
   occ config:app:set onlyoffice StorageUrl                --value="http://${CT_IPADDR}/"
   occ config:app:set onlyoffice jwt_secret                --value="$OO_JWT_SECRET"
-  occ config:app:set onlyoffice jwt_header                --value=Authorization
+  occ config:app:set onlyoffice jwt_header                --value="$OO_JWT_HEADER"
 }
 wait_oo_connected() {
   # the healthcheck can say 'true' before all services are ready: retry the app check
@@ -1858,6 +1861,7 @@ EOF
     cat >>/root/nextcloud-credentials.txt <<EOF
 OnlyOffice URL:       ${OO_PUBLIC_URL}
 OnlyOffice JWT:       ${OO_JWT_SECRET}
+OnlyOffice JWT hdr:   ${OO_JWT_HEADER}
 EOF
   fi
   chmod 600 /root/nextcloud-credentials.txt
@@ -1943,6 +1947,7 @@ run_installer() {
     printf 'OO_DOMAIN=%q\n'         "$OO_DOMAIN"
     printf 'OO_PORT=%q\n'           "$OO_PORT"
     printf 'OO_JWT_SECRET=%q\n'     "$OO_JWT_SECRET"
+    printf 'OO_JWT_HEADER=%q\n'     "$OO_JWT_HEADER"
     printf 'INSTALL_FFMPEG=%q\n'    "$INSTALL_FFMPEG"
     printf 'CT_TZ_NAME=%q\n'        "$tzname"
     local k

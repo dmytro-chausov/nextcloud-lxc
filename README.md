@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/PHP-8.5-777BB4?style=flat&logo=php&logoColor=white"/>
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat&logo=postgresql&logoColor=white"/>
   <img src="https://img.shields.io/badge/Redis-cache-DC382D?style=flat&logo=redis&logoColor=white"/>
-  <img src="https://img.shields.io/badge/license-MIT-green?style=flat"/>
+  <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat"/>
   <br/><br/>
   <a href="https://paypal.me/dmytrochausov"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="Buy me a coffee"/></a>
 </div>
@@ -97,6 +97,7 @@ bash nextcloud.sh
 | `OO_DOMAIN` | – | Public domain for OnlyOffice; empty = `http://<LXC-IP>:OO_PORT` |
 | `OO_PORT` | `8080` | Port on the LXC your reverse proxy forwards to |
 | `OO_JWT_SECRET` | random | Shared secret between Nextcloud and OnlyOffice |
+| `OO_JWT_HEADER` | `AuthorizationJwt` | JWT header name (set on both sides). Not `Authorization`, which reverse proxies often rewrite |
 | `INSTALL_FFMPEG` | `yes` | Video thumbnails |
 | `CT_TAGS` | `nextcloud;cloud;ubuntu;postgresql` | Proxmox tags (`;`-separated); `imaginary` is added automatically |
 
@@ -167,5 +168,7 @@ A ⭐ on GitHub helps too!
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Not affiliated with Nextcloud GmbH; the Nextcloud name and logo are
-trademarks of their owner.
+GPL-3.0 — see [LICENSE](LICENSE). You may use, modify and share this script; if you distribute
+a modified version, it must stay open source under the same license and keep the author credit.
+
+Not affiliated with Nextcloud GmbH; the Nextcloud name and logo are trademarks of their owner.
