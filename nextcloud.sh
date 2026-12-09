@@ -13,14 +13,14 @@
 #  pre-fill the answers, e.g.:
 #    CTID=201 NC_DOMAIN=cloud.example.com bash nextcloud.sh
 #
-#  Author:  dmytro-chausov (Dmytro Chausov)  https://github.com/dmytro-chausov
+#  Author:  Dmytro Chausov  https://github.com/dmytro-chausov
 #  License: MIT  (SPDX-License-Identifier: MIT)
 #  Copyright (c) 2026 Dmytro Chausov
 # =============================================================================
 set -Eeuo pipefail
 
 SCRIPT_VERSION="1.0.0"
-AUTHOR="dmytro-chausov"
+AUTHOR="Dmytro Chausov"
 GITHUB_USER="dmytro-chausov"
 REPO_URL="https://github.com/${GITHUB_USER}/nextcloud-lxc"
 DONATE_URL="https://paypal.me/dmytrochausov"   # PayPal.me link for "buy me a coffee"
@@ -1849,9 +1849,16 @@ wait_onlyoffice() {
 }
 step_oo_app() {
   occ app:install onlyoffice || occ app:enable onlyoffice
+  # Proven setup behind a reverse proxy: every address points to the public domains.
+  #   ONLYOFFICE Docs address          -> https://<OO_DOMAIN>/   (browser)
+  #   ... for internal server requests -> https://<OO_DOMAIN>/   (Nextcloud -> OnlyOffice, same as browser)
+  #   server address for OnlyOffice    -> https://<NC_DOMAIN>/   (OnlyOffice -> Nextcloud)
+  # Without domains the LXC IP is used for both sides.
+  local storage_url="http://${CT_IPADDR}/"
+  if [[ -n $NC_DOMAIN ]]; then storage_url="https://${NC_DOMAIN}/"; fi
   occ config:app:set onlyoffice DocumentServerUrl         --value="$OO_PUBLIC_URL"
-  occ config:app:set onlyoffice DocumentServerInternalUrl --value="http://127.0.0.1:${OO_PORT}/"
-  occ config:app:set onlyoffice StorageUrl                --value="http://${CT_IPADDR}/"
+  occ config:app:set onlyoffice DocumentServerInternalUrl --value="$OO_PUBLIC_URL"
+  occ config:app:set onlyoffice StorageUrl                --value="$storage_url"
   occ config:app:set onlyoffice jwt_secret                --value="$OO_JWT_SECRET"
   occ config:app:set onlyoffice jwt_header                --value="$OO_JWT_HEADER"
 }
