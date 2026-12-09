@@ -1,0 +1,2058 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  Nextcloud LXC for Proxmox VE
+#  Creates an unprivileged Ubuntu 26.04 LXC and installs:
+#    Nextcloud (latest or pinned) + Apache + PHP 8.5 + PostgreSQL + Redis + APCu
+#    optional: Imaginary (fast previews, Docker, bound to 127.0.0.1)
+#    optional: OnlyOffice Document Server (Docker) + Nextcloud ONLYOFFICE app
+#
+#  Run on the Proxmox host as root:
+#    bash -c "$(curl -fsSL https://raw.githubusercontent.com/dmytro-chausov/nextcloud-lxc/main/nextcloud.sh)"
+#
+#  The script always asks every question (whiptail). Variables below only
+#  pre-fill the answers, e.g.:
+#    CTID=201 NC_DOMAIN=cloud.example.com bash nextcloud.sh
+#
+#  Author:  dmytro-chausov (Dmytro Chausov)  https://github.com/dmytro-chausov
+#  License: MIT
+# =============================================================================
+set -Eeuo pipefail
+
+SCRIPT_VERSION="1.0.0"
+AUTHOR="dmytro-chausov"
+GITHUB_USER="dmytro-chausov"
+REPO_URL="https://github.com/${GITHUB_USER}/nextcloud-lxc"
+APP="Nextcloud"
+
+# ---------- defaults (override via environment) ------------------------------
+: "${CTID:=}"
+: "${CT_HOSTNAME:=nextcloud}"
+: "${CT_CORES:=4}"
+: "${CT_RAM:=4096}"          # MiB
+: "${CT_SWAP:=1024}"         # MiB
+: "${CT_DISK:=16}"           # GiB, system disk
+: "${CT_STORAGE:=}"          # rootfs storage (auto: first with 'rootdir')
+: "${DATA_STORAGE:=}"        # data volume storage (default: same as CT_STORAGE)
+: "${DATA_SIZE:=100}"        # GiB
+: "${DATA_PATH:=/mnt/nextcloud-data}"
+: "${CT_BRIDGE:=vmbr0}"
+: "${CT_IP:=dhcp}"           # dhcp or CIDR, e.g. 192.168.1.50/24
+: "${CT_GW:=}"               # required when CT_IP is static
+: "${CT_DNS:=}"              # optional nameserver
+: "${CT_TZ:=host}"           # Proxmox: 'host' = same as host
+: "${NC_VERSION:=latest}"    # 'latest' or e.g. 35.0.3
+: "${NC_DOMAIN:=}"           # public domain, e.g. cloud.example.com
+: "${NC_PROXY_IP:=}"         # reverse proxy IP (NPM, Traefik, ...)
+: "${NC_ADMIN_USER:=admin}"
+: "${NC_ADMIN_PASS:=}"       # empty = generate
+: "${NC_PHONE_REGION:=}"     # ISO 3166-1, e.g. GB, DE, UA
+: "${NC_UPLOAD_MAX:=16G}"
+: "${NC_LANGUAGE:=}"         # Nextcloud default language: en, ru, uk, de, pl, fr, ... (empty = installer language)
+: "${IMAGINARY_MODE:=}"       # local (Docker in this LXC) | external | none
+: "${IMAGINARY_URL:=}"        # for external, e.g. http://192.168.1.10:9000
+: "${INSTALL_IMAGINARY:=yes}" # legacy: yes = local, no = none (used if IMAGINARY_MODE is empty)
+: "${INSTALL_ONLYOFFICE:=yes}" # OnlyOffice Document Server in this LXC (Docker)
+: "${OO_IMAGE:=thomisus/onlyoffice-documentserver-unlimited:latest}"
+: "${OO_DOMAIN:=}"           # public domain for OnlyOffice, e.g. office.example.com
+: "${OO_PORT:=8080}"         # port on the LXC IP that your reverse proxy forwards to
+: "${OO_JWT_SECRET:=}"       # empty = generate
+: "${INSTALL_FFMPEG:=yes}"   # video thumbnails
+: "${CT_TAGS:=nextcloud;cloud;ubuntu;postgresql}"  # Proxmox tags, separated by ;
+
+# ---------- UI helpers --------------------------------------------------------
+RD=$'\e[01;31m'; GN=$'\e[1;92m'; DM=$'\e[2m'; MG=$'\e[1;38;5;213m'; YW=$'\e[33m'; BL=$'\e[36m'; BD=$'\e[1m'; CL=$'\e[m'
+msg_info()  { printf ' %s⏳%s  %s...\n' "$YW" "$CL" "$1"; }
+msg_ok()    { printf ' %s✔%s  %s\n' "$GN" "$CL" "$1"; }
+msg_warn()  { printf ' %s⚠%s  %s\n' "$YW" "$CL" "$1"; }
+msg_error() { printf ' %s✖%s  %s\n' "$RD" "$CL" "$1" >&2; }
+
+trap 'msg_error "$(t failed_line "$LINENO" "$BASH_COMMAND")"' ERR
+trap 'trap - ERR; echo; msg_warn "$(t cancelled)"; exit 130' INT
+
+# ---------- languages ---------------------------------------------------------
+# Strings are printf formats: %s = argument, \n = new line.
+# To add a language: copy I18N_en, translate it and add it to choose_language().
+# (dictionaries are used through a nameref in t(), so shellcheck cannot see it)
+# shellcheck disable=SC2034
+
+declare -A I18N_en=(
+  [lang_title]="Language"
+  [lang_text]="Choose the installer language:"
+  [b_yes]="Yes" [b_no]="No" [b_ok]="OK" [b_cancel]="Cancel"
+  [h_sub]="LXC installer for Proxmox VE"
+  [cancelled]="Cancelled - nothing was created"
+  [failed_line]="Failed at line %s: %s"
+  [mode_title]="Installation type"
+  [mode_text]="Choose installation type:"
+  [mode_default]="Default settings  (CTID %s, %s CPU, %s MiB, %s, DHCP)"
+  [mode_custom]="Custom settings   (container, storage, network, versions...)"
+  [t_container]="Container" [t_data]="Data volume" [t_network]="Network"
+  [t_video]="Video thumbnails" [t_summary]="Summary"
+  [t_imaginary_menu]="Imaginary (fast previews)"
+  [t_sys_storage]="System disk storage" [t_data_storage]="Data volume storage"
+  [select_storage]="Select storage:" [storage_free]="%-8s free %s GiB"
+  [q_ctid]="Container ID:" [q_hostname]="Hostname:" [q_cores]="CPU cores:"
+  [q_ram]="RAM (MiB):" [q_swap]="Swap (MiB):" [q_disk]="System disk size (GiB):"
+  [q_data_size]="Data volume size (GiB):" [q_data_path]="Mount path for data inside the container:"
+  [q_tags]="Proxmox tags, separated by ';':" [q_bridge]="Bridge:"
+  [q_ip]="IPv4: 'dhcp' or CIDR (e.g. 192.168.1.50/24):" [q_gw]="Gateway:"
+  [q_dns]="DNS server (empty = same as host):"
+  [q_version]="Nextcloud version ('latest' or e.g. 35.0.3):"
+  [q_admin_pass]="Admin password (empty = generate):"
+  [q_phone]="Default phone region (GB, DE, UA...), empty = skip:"
+  [q_upload]="PHP upload limit per request (e.g. 16G):"
+  [q_ffmpeg]="Install ffmpeg for video thumbnails?"
+  [q_domain]="Public domain (e.g. cloud.example.com), empty = LAN only:"
+  [q_proxy]="Reverse proxy IP, empty = none:"
+  [q_admin_user]="Admin username:"
+  [im_text]="How should previews be generated?"
+  [im_local]="Install Imaginary here (Docker in this LXC, 127.0.0.1)"
+  [im_external]="Use an existing Imaginary (enter its URL)"
+  [im_none]="No Imaginary (built-in PHP previews)"
+  [q_im_url]="URL of the existing Imaginary (e.g. http://192.168.1.10:9000):"
+  [q_oo]="Install OnlyOffice Document Server?\n\nRuns in Docker inside this LXC and is connected to Nextcloud.\nNeeds about 2-3 GB RAM and ~5 GB disk."
+  [q_oo_domain]="Public domain for OnlyOffice (e.g. office.example.com).\nEmpty = http://<LXC-IP>:%s (LAN only):"
+  [q_oo_image]="Docker image:"
+  [q_oo_port]="Port on the LXC for OnlyOffice (reverse proxy target):"
+  [none]="none"
+  [sum_ct]="CTID %s (%s), %s CPU, %s MiB RAM"
+  [sum_disks]="System: %s %s GiB   Data: %s %s GiB -> %s"
+  [sum_net]="Network: %s, %s"
+  [sum_nc]="Nextcloud %s, domain: %s, proxy: %s"
+  [sum_admin]="Admin: %s"
+  [sum_im]="Imaginary: %s, ffmpeg: %s"
+  [sum_oo]="OnlyOffice: %s"
+  [sum_auto]="(RAM/disk are raised automatically if OnlyOffice needs more)"
+  [sum_q]="Create the container now?"
+  [e_no_storage]="No active storage with content '%s'"
+  [e_root]="Run as root on the Proxmox host"
+  [e_notpve]="This is not a Proxmox VE host"
+  [e_nopct]="'pct' not found"
+  [e_ctid]="Invalid CTID: %s"
+  [e_num]="%s must be a number (got '%s')"
+  [e_inuse]="ID %s is already in use"
+  [e_cidr]="IP must be CIDR, e.g. 192.168.1.50/24"
+  [e_gw]="Gateway is required for a static IP"
+  [e_version]="Invalid version: %s"
+  [e_im_url]="Imaginary URL must look like http://192.168.1.10:9000 (got '%s')"
+  [e_im_mode]="IMAGINARY_MODE must be local, external or none"
+  [e_oo_domain]="Invalid OnlyOffice domain: %s"
+  [e_oo_port]="Invalid OnlyOffice port: %s (not 80 or 9000)"
+  [w_oo_ram]="OnlyOffice needs more memory: RAM raised from %s to %s MiB"
+  [w_oo_disk]="OnlyOffice image is large: system disk raised from %s to %s GiB"
+  [i_tpl_update]="Updating template list"
+  [e_tpl_storage]="No storage for templates (vztmpl)"
+  [e_tpl_notfound]="Ubuntu 26.04 template not found (pveam available)"
+  [i_tpl_download]="Downloading %s"
+  [ok_tpl]="Template: %s"
+  [i_create]="Creating LXC %s"
+  [ok_created]="LXC %s created"
+  [i_start]="Starting LXC %s"
+  [ok_net]="Network is up"
+  [e_net]="No network in the container after 60s"
+  [i_install]="Installing inside the container (5-15 min)"
+  [e_install]="Installation inside LXC %s failed (see the output above)"
+  [hint_destroy]="To remove the unfinished container:"
+  [ok_installed]="Nextcloud installed"
+  [ok_notes]="Proxmox notes set"
+  [ok_occ]="Nextcloud responds (occ status)"
+  [w_occ]="occ status did not confirm a running instance"
+  [ok_web]="Web server answers /status.php"
+  [w_web]="Web server did not answer /status.php"
+  [ok_im]="Imaginary answers at %s (%s)"
+  [w_im_local]="Imaginary does not answer (pct exec %s -- docker logs imaginary)"
+  [w_im_ext]="External Imaginary %s does not answer from this LXC"
+  [ok_oo]="OnlyOffice is healthy on port %s"
+  [ok_oo_conn]="Nextcloud is connected to OnlyOffice"
+  [w_oo_conn]="Nextcloud is not connected to OnlyOffice yet (occ onlyoffice:documentserver --check)"
+  [w_oo_health]="OnlyOffice is not healthy yet (pct exec %s -- docker logs onlyoffice)"
+  [f_ready]="Nextcloud is ready!"
+  [f_lan]="URL (LAN):"
+  [f_public]="URL (public):"
+  [f_proxy_hint]="(point your reverse proxy to http://%s:80)"
+  [f_oo_hint]="(point your reverse proxy to http://%s:%s, enable WebSockets)"
+  [f_admin_user]="Admin user:"
+  [f_admin_pass]="Admin pass:"
+  [f_creds]="Credentials are saved in the container:"
+  [L_locale]="System language (locale)" [L_upgrade]="System upgrade"
+  [L_pkgs]="Packages: Apache, PHP, PostgreSQL, Redis"
+  [L_php]="PHP %s settings" [L_db]="PostgreSQL database"
+  [L_dl]="Downloading Nextcloud %s" [L_apache]="Apache web server"
+  [L_ncinst]="Installing Nextcloud" [L_cfg]="Configuration"
+  [L_cron]="Background jobs (cron)" [L_docker]="Docker"
+  [L_im_local]="Imaginary (Docker, 127.0.0.1:9000)"
+  [L_im]="Previews via Imaginary: %s (%s)"
+  [W_im_local]="Imaginary does not answer /health yet - check: docker logs imaginary"
+  [W_im_ext]="%s does not answer /health - check that it runs and allows this LXC (port/firewall)"
+  [L_oo]="OnlyOffice Document Server (%s, port %s) - first start takes a few minutes"
+  [W_oo_health]="OnlyOffice is not healthy yet - check: docker logs onlyoffice"
+  [L_oo_app]="Nextcloud ONLYOFFICE app"
+  [L_oo_conn]="ONLYOFFICE connected to Nextcloud"
+  [W_oo_proxy]="ONLYOFFICE not connected yet - set up the proxy for %s, then: occ onlyoffice:documentserver --check"
+  [W_oo_wait]="ONLYOFFICE not connected yet - wait a few minutes, then: occ onlyoffice:documentserver --check"
+  [W_oo_app]="Could not install the ONLYOFFICE app from the app store - install it later in Apps"
+  [L_dbmaint]="Database maintenance"
+  [L_upgrades]="Automatic security updates"
+  [E_sha]="SHA256 mismatch for %s"
+  [L_oo_wait]="Waiting for OnlyOffice to start (first start takes a few minutes)"
+  [L_oo_check]="Checking the Nextcloud - OnlyOffice connection"
+  [L_finish]="Saving credentials and cleaning up"
+  [E_step]="Step failed. Last lines of %s:"
+  [f_log]="Installation log:"
+  [t_nc_lang]="Nextcloud language"
+  [q_nc_lang]="Default language of the Nextcloud interface\n(users can still change it in their personal settings):"
+  [nc_lang_other]="Other (enter a language code)"
+  [q_nc_lang_code]="Nextcloud language code (e.g. it, nl, pt_BR, zh_CN):"
+  [sum_lang]="Nextcloud language: %s"
+  [e_lang]="Invalid language code: %s"
+)
+
+# shellcheck disable=SC2034
+declare -A I18N_ru=(
+  [lang_title]="Язык"
+  [lang_text]="Выберите язык установщика:"
+  [b_yes]="Да" [b_no]="Нет" [b_ok]="OK" [b_cancel]="Отмена"
+  [h_sub]="Установщик LXC для Proxmox VE"
+  [cancelled]="Отменено - ничего не создано"
+  [failed_line]="Ошибка в строке %s: %s"
+  [mode_title]="Тип установки"
+  [mode_text]="Выберите тип установки:"
+  [mode_default]="По умолчанию  (CTID %s, %s CPU, %s МиБ, %s, DHCP)"
+  [mode_custom]="Свои настройки (контейнер, хранилища, сеть, версии...)"
+  [t_container]="Контейнер" [t_data]="Том данных" [t_network]="Сеть"
+  [t_video]="Миниатюры видео" [t_summary]="Итог"
+  [t_imaginary_menu]="Imaginary (быстрые превью)"
+  [t_sys_storage]="Хранилище системного диска" [t_data_storage]="Хранилище тома данных"
+  [select_storage]="Выберите хранилище:" [storage_free]="%-8s свободно %s ГиБ"
+  [q_ctid]="ID контейнера:" [q_hostname]="Имя хоста:" [q_cores]="Ядер CPU:"
+  [q_ram]="ОЗУ (МиБ):" [q_swap]="Swap (МиБ):" [q_disk]="Размер системного диска (ГиБ):"
+  [q_data_size]="Размер тома данных (ГиБ):" [q_data_path]="Путь к данным внутри контейнера:"
+  [q_tags]="Теги Proxmox через ';':" [q_bridge]="Сетевой мост:"
+  [q_ip]="IPv4: 'dhcp' или CIDR (например 192.168.1.50/24):" [q_gw]="Шлюз:"
+  [q_dns]="DNS-сервер (пусто = как на хосте):"
+  [q_version]="Версия Nextcloud ('latest' или например 35.0.3):"
+  [q_admin_pass]="Пароль администратора (пусто = сгенерировать):"
+  [q_phone]="Регион телефонов (GB, DE, UA...), пусто = пропустить:"
+  [q_upload]="Лимит загрузки PHP на запрос (например 16G):"
+  [q_ffmpeg]="Установить ffmpeg для миниатюр видео?"
+  [q_domain]="Публичный домен (например cloud.example.com), пусто = только локальная сеть:"
+  [q_proxy]="IP обратного прокси, пусто = нет:"
+  [q_admin_user]="Имя администратора:"
+  [im_text]="Как создавать превью?"
+  [im_local]="Установить Imaginary здесь (Docker в этом LXC, 127.0.0.1)"
+  [im_external]="Использовать готовый Imaginary (указать адрес)"
+  [im_none]="Без Imaginary (встроенные превью PHP)"
+  [q_im_url]="Адрес готового Imaginary (например http://192.168.1.10:9000):"
+  [q_oo]="Установить OnlyOffice Document Server?\n\nРаботает в Docker внутри этого LXC и подключается к Nextcloud.\nНужно около 2-3 ГБ ОЗУ и ~5 ГБ диска."
+  [q_oo_domain]="Публичный домен для OnlyOffice (например office.example.com).\nПусто = http://<IP-LXC>:%s (только локальная сеть):"
+  [q_oo_image]="Образ Docker:"
+  [q_oo_port]="Порт OnlyOffice на LXC (куда смотрит прокси):"
+  [none]="нет"
+  [sum_ct]="CTID %s (%s), %s CPU, %s МиБ ОЗУ"
+  [sum_disks]="Система: %s %s ГиБ   Данные: %s %s ГиБ -> %s"
+  [sum_net]="Сеть: %s, %s"
+  [sum_nc]="Nextcloud %s, домен: %s, прокси: %s"
+  [sum_admin]="Администратор: %s"
+  [sum_im]="Imaginary: %s, ffmpeg: %s"
+  [sum_oo]="OnlyOffice: %s"
+  [sum_auto]="(ОЗУ и диск будут увеличены автоматически, если OnlyOffice нужно больше)"
+  [sum_q]="Создать контейнер?"
+  [e_no_storage]="Нет активного хранилища с типом '%s'"
+  [e_root]="Запустите от root на хосте Proxmox"
+  [e_notpve]="Это не хост Proxmox VE"
+  [e_nopct]="Команда 'pct' не найдена"
+  [e_ctid]="Неверный CTID: %s"
+  [e_num]="%s должно быть числом (получено '%s')"
+  [e_inuse]="ID %s уже занят"
+  [e_cidr]="IP нужно указать в формате CIDR, например 192.168.1.50/24"
+  [e_gw]="Для статического IP нужен шлюз"
+  [e_version]="Неверная версия: %s"
+  [e_im_url]="Адрес Imaginary должен быть вида http://192.168.1.10:9000 (получено '%s')"
+  [e_im_mode]="IMAGINARY_MODE должен быть local, external или none"
+  [e_oo_domain]="Неверный домен OnlyOffice: %s"
+  [e_oo_port]="Неверный порт OnlyOffice: %s (нельзя 80 и 9000)"
+  [w_oo_ram]="OnlyOffice нужно больше памяти: ОЗУ увеличено с %s до %s МиБ"
+  [w_oo_disk]="Образ OnlyOffice большой: системный диск увеличен с %s до %s ГиБ"
+  [i_tpl_update]="Обновление списка шаблонов"
+  [e_tpl_storage]="Нет хранилища для шаблонов (vztmpl)"
+  [e_tpl_notfound]="Шаблон Ubuntu 26.04 не найден (pveam available)"
+  [i_tpl_download]="Загрузка %s"
+  [ok_tpl]="Шаблон: %s"
+  [i_create]="Создание LXC %s"
+  [ok_created]="LXC %s создан"
+  [i_start]="Запуск LXC %s"
+  [ok_net]="Сеть работает"
+  [e_net]="В контейнере нет сети после 60 секунд"
+  [i_install]="Установка внутри контейнера (5-15 мин)"
+  [e_install]="Установка внутри LXC %s завершилась ошибкой (см. вывод выше)"
+  [hint_destroy]="Удалить недоделанный контейнер:"
+  [ok_installed]="Nextcloud установлен"
+  [ok_notes]="Примечания Proxmox заполнены"
+  [ok_occ]="Nextcloud отвечает (occ status)"
+  [w_occ]="occ status не подтвердил работу Nextcloud"
+  [ok_web]="Веб-сервер отвечает на /status.php"
+  [w_web]="Веб-сервер не ответил на /status.php"
+  [ok_im]="Imaginary отвечает по адресу %s (%s)"
+  [w_im_local]="Imaginary не отвечает (pct exec %s -- docker logs imaginary)"
+  [w_im_ext]="Внешний Imaginary %s не отвечает из этого LXC"
+  [ok_oo]="OnlyOffice работает на порту %s"
+  [ok_oo_conn]="Nextcloud подключён к OnlyOffice"
+  [w_oo_conn]="Nextcloud пока не подключён к OnlyOffice (occ onlyoffice:documentserver --check)"
+  [w_oo_health]="OnlyOffice ещё не готов (pct exec %s -- docker logs onlyoffice)"
+  [f_ready]="Nextcloud готов!"
+  [f_lan]="Адрес (LAN):"
+  [f_public]="Адрес (интернет):"
+  [f_proxy_hint]="(настройте прокси на http://%s:80)"
+  [f_oo_hint]="(настройте прокси на http://%s:%s, включите WebSockets)"
+  [f_admin_user]="Администратор:"
+  [f_admin_pass]="Пароль:"
+  [f_creds]="Учётные данные сохранены в контейнере:"
+  [L_locale]="Язык системы (локаль)" [L_upgrade]="Обновление системы"
+  [L_pkgs]="Пакеты: Apache, PHP, PostgreSQL, Redis"
+  [L_php]="Настройки PHP %s" [L_db]="База данных PostgreSQL"
+  [L_dl]="Загрузка Nextcloud %s" [L_apache]="Веб-сервер Apache"
+  [L_ncinst]="Установка Nextcloud" [L_cfg]="Настройка"
+  [L_cron]="Фоновые задачи (cron)" [L_docker]="Docker"
+  [L_im_local]="Imaginary (Docker, 127.0.0.1:9000)"
+  [L_im]="Превью через Imaginary: %s (%s)"
+  [W_im_local]="Imaginary пока не отвечает на /health - проверьте: docker logs imaginary"
+  [W_im_ext]="%s не отвечает на /health - проверьте, что он запущен и пускает этот LXC (порт/файрвол)"
+  [L_oo]="OnlyOffice Document Server (%s, порт %s) - первый запуск занимает несколько минут"
+  [W_oo_health]="OnlyOffice ещё не готов - проверьте: docker logs onlyoffice"
+  [L_oo_app]="Приложение ONLYOFFICE в Nextcloud"
+  [L_oo_conn]="ONLYOFFICE подключён к Nextcloud"
+  [W_oo_proxy]="ONLYOFFICE пока не подключён - настройте прокси для %s, затем: occ onlyoffice:documentserver --check"
+  [W_oo_wait]="ONLYOFFICE пока не подключён - подождите несколько минут, затем: occ onlyoffice:documentserver --check"
+  [W_oo_app]="Не удалось установить приложение ONLYOFFICE из магазина - установите позже в разделе Приложения"
+  [L_dbmaint]="Обслуживание базы данных"
+  [L_upgrades]="Автоматические обновления безопасности"
+  [E_sha]="Не совпала контрольная сумма SHA256 для %s"
+  [L_oo_wait]="Ожидание запуска OnlyOffice (первый запуск занимает несколько минут)"
+  [L_oo_check]="Проверка связи Nextcloud - OnlyOffice"
+  [L_finish]="Сохранение учётных данных и очистка"
+  [E_step]="Шаг завершился ошибкой. Последние строки %s:"
+  [f_log]="Журнал установки:"
+  [t_nc_lang]="Язык Nextcloud"
+  [q_nc_lang]="Язык интерфейса Nextcloud по умолчанию\n(каждый пользователь может сменить его в личных настройках):"
+  [nc_lang_other]="Другой (ввести код языка)"
+  [q_nc_lang_code]="Код языка Nextcloud (например it, nl, pt_BR, zh_CN):"
+  [sum_lang]="Язык Nextcloud: %s"
+  [e_lang]="Неверный код языка: %s"
+)
+
+# shellcheck disable=SC2034
+declare -A I18N_uk=(
+  [lang_title]="Мова"
+  [lang_text]="Оберіть мову встановлювача:"
+  [b_yes]="Так" [b_no]="Ні" [b_ok]="OK" [b_cancel]="Скасувати"
+  [h_sub]="Встановлювач LXC для Proxmox VE"
+  [cancelled]="Скасовано - нічого не створено"
+  [failed_line]="Помилка в рядку %s: %s"
+  [mode_title]="Тип встановлення"
+  [mode_text]="Оберіть тип встановлення:"
+  [mode_default]="За замовчуванням (CTID %s, %s CPU, %s МіБ, %s, DHCP)"
+  [mode_custom]="Власні налаштування (контейнер, сховища, мережа, версії...)"
+  [t_container]="Контейнер" [t_data]="Том даних" [t_network]="Мережа"
+  [t_video]="Мініатюри відео" [t_summary]="Підсумок"
+  [t_imaginary_menu]="Imaginary (швидкі прев'ю)"
+  [t_sys_storage]="Сховище системного диска" [t_data_storage]="Сховище тому даних"
+  [select_storage]="Оберіть сховище:" [storage_free]="%-8s вільно %s ГіБ"
+  [q_ctid]="ID контейнера:" [q_hostname]="Ім'я хоста:" [q_cores]="Ядер CPU:"
+  [q_ram]="ОЗП (МіБ):" [q_swap]="Swap (МіБ):" [q_disk]="Розмір системного диска (ГіБ):"
+  [q_data_size]="Розмір тому даних (ГіБ):" [q_data_path]="Шлях до даних усередині контейнера:"
+  [q_tags]="Теги Proxmox через ';':" [q_bridge]="Мережевий міст:"
+  [q_ip]="IPv4: 'dhcp' або CIDR (наприклад 192.168.1.50/24):" [q_gw]="Шлюз:"
+  [q_dns]="DNS-сервер (порожньо = як на хості):"
+  [q_version]="Версія Nextcloud ('latest' або наприклад 35.0.3):"
+  [q_admin_pass]="Пароль адміністратора (порожньо = згенерувати):"
+  [q_phone]="Регіон телефонів (GB, DE, UA...), порожньо = пропустити:"
+  [q_upload]="Ліміт завантаження PHP на запит (наприклад 16G):"
+  [q_ffmpeg]="Встановити ffmpeg для мініатюр відео?"
+  [q_domain]="Публічний домен (наприклад cloud.example.com), порожньо = лише локальна мережа:"
+  [q_proxy]="IP зворотного проксі, порожньо = немає:"
+  [q_admin_user]="Ім'я адміністратора:"
+  [im_text]="Як створювати прев'ю?"
+  [im_local]="Встановити Imaginary тут (Docker у цьому LXC, 127.0.0.1)"
+  [im_external]="Використати наявний Imaginary (вказати адресу)"
+  [im_none]="Без Imaginary (вбудовані прев'ю PHP)"
+  [q_im_url]="Адреса наявного Imaginary (наприклад http://192.168.1.10:9000):"
+  [q_oo]="Встановити OnlyOffice Document Server?\n\nПрацює в Docker усередині цього LXC і підключається до Nextcloud.\nПотрібно близько 2-3 ГБ ОЗП і ~5 ГБ диска."
+  [q_oo_domain]="Публічний домен для OnlyOffice (наприклад office.example.com).\nПорожньо = http://<IP-LXC>:%s (лише локальна мережа):"
+  [q_oo_image]="Образ Docker:"
+  [q_oo_port]="Порт OnlyOffice на LXC (куди дивиться проксі):"
+  [none]="немає"
+  [sum_ct]="CTID %s (%s), %s CPU, %s МіБ ОЗП"
+  [sum_disks]="Система: %s %s ГіБ   Дані: %s %s ГіБ -> %s"
+  [sum_net]="Мережа: %s, %s"
+  [sum_nc]="Nextcloud %s, домен: %s, проксі: %s"
+  [sum_admin]="Адміністратор: %s"
+  [sum_im]="Imaginary: %s, ffmpeg: %s"
+  [sum_oo]="OnlyOffice: %s"
+  [sum_auto]="(ОЗП і диск буде збільшено автоматично, якщо OnlyOffice потрібно більше)"
+  [sum_q]="Створити контейнер?"
+  [e_no_storage]="Немає активного сховища з типом '%s'"
+  [e_root]="Запустіть від root на хості Proxmox"
+  [e_notpve]="Це не хост Proxmox VE"
+  [e_nopct]="Команду 'pct' не знайдено"
+  [e_ctid]="Невірний CTID: %s"
+  [e_num]="%s має бути числом (отримано '%s')"
+  [e_inuse]="ID %s вже зайнятий"
+  [e_cidr]="IP потрібно вказати у форматі CIDR, наприклад 192.168.1.50/24"
+  [e_gw]="Для статичного IP потрібен шлюз"
+  [e_version]="Невірна версія: %s"
+  [e_im_url]="Адреса Imaginary має бути вигляду http://192.168.1.10:9000 (отримано '%s')"
+  [e_im_mode]="IMAGINARY_MODE має бути local, external або none"
+  [e_oo_domain]="Невірний домен OnlyOffice: %s"
+  [e_oo_port]="Невірний порт OnlyOffice: %s (не можна 80 і 9000)"
+  [w_oo_ram]="OnlyOffice потрібно більше пам'яті: ОЗП збільшено з %s до %s МіБ"
+  [w_oo_disk]="Образ OnlyOffice великий: системний диск збільшено з %s до %s ГіБ"
+  [i_tpl_update]="Оновлення списку шаблонів"
+  [e_tpl_storage]="Немає сховища для шаблонів (vztmpl)"
+  [e_tpl_notfound]="Шаблон Ubuntu 26.04 не знайдено (pveam available)"
+  [i_tpl_download]="Завантаження %s"
+  [ok_tpl]="Шаблон: %s"
+  [i_create]="Створення LXC %s"
+  [ok_created]="LXC %s створено"
+  [i_start]="Запуск LXC %s"
+  [ok_net]="Мережа працює"
+  [e_net]="У контейнері немає мережі після 60 секунд"
+  [i_install]="Встановлення всередині контейнера (5-15 хв)"
+  [e_install]="Встановлення всередині LXC %s завершилося помилкою (див. вивід вище)"
+  [hint_destroy]="Видалити незавершений контейнер:"
+  [ok_installed]="Nextcloud встановлено"
+  [ok_notes]="Нотатки Proxmox заповнено"
+  [ok_occ]="Nextcloud відповідає (occ status)"
+  [w_occ]="occ status не підтвердив роботу Nextcloud"
+  [ok_web]="Вебсервер відповідає на /status.php"
+  [w_web]="Вебсервер не відповів на /status.php"
+  [ok_im]="Imaginary відповідає за адресою %s (%s)"
+  [w_im_local]="Imaginary не відповідає (pct exec %s -- docker logs imaginary)"
+  [w_im_ext]="Зовнішній Imaginary %s не відповідає з цього LXC"
+  [ok_oo]="OnlyOffice працює на порту %s"
+  [ok_oo_conn]="Nextcloud підключено до OnlyOffice"
+  [w_oo_conn]="Nextcloud ще не підключено до OnlyOffice (occ onlyoffice:documentserver --check)"
+  [w_oo_health]="OnlyOffice ще не готовий (pct exec %s -- docker logs onlyoffice)"
+  [f_ready]="Nextcloud готовий!"
+  [f_lan]="Адреса (LAN):"
+  [f_public]="Адреса (інтернет):"
+  [f_proxy_hint]="(налаштуйте проксі на http://%s:80)"
+  [f_oo_hint]="(налаштуйте проксі на http://%s:%s, увімкніть WebSockets)"
+  [f_admin_user]="Адміністратор:"
+  [f_admin_pass]="Пароль:"
+  [f_creds]="Облікові дані збережено в контейнері:"
+  [L_locale]="Мова системи (локаль)" [L_upgrade]="Оновлення системи"
+  [L_pkgs]="Пакети: Apache, PHP, PostgreSQL, Redis"
+  [L_php]="Налаштування PHP %s" [L_db]="База даних PostgreSQL"
+  [L_dl]="Завантаження Nextcloud %s" [L_apache]="Вебсервер Apache"
+  [L_ncinst]="Встановлення Nextcloud" [L_cfg]="Налаштування"
+  [L_cron]="Фонові завдання (cron)" [L_docker]="Docker"
+  [L_im_local]="Imaginary (Docker, 127.0.0.1:9000)"
+  [L_im]="Прев'ю через Imaginary: %s (%s)"
+  [W_im_local]="Imaginary ще не відповідає на /health - перевірте: docker logs imaginary"
+  [W_im_ext]="%s не відповідає на /health - перевірте, що він запущений і пускає цей LXC (порт/фаєрвол)"
+  [L_oo]="OnlyOffice Document Server (%s, порт %s) - перший запуск триває кілька хвилин"
+  [W_oo_health]="OnlyOffice ще не готовий - перевірте: docker logs onlyoffice"
+  [L_oo_app]="Застосунок ONLYOFFICE у Nextcloud"
+  [L_oo_conn]="ONLYOFFICE підключено до Nextcloud"
+  [W_oo_proxy]="ONLYOFFICE ще не підключено - налаштуйте проксі для %s, потім: occ onlyoffice:documentserver --check"
+  [W_oo_wait]="ONLYOFFICE ще не підключено - зачекайте кілька хвилин, потім: occ onlyoffice:documentserver --check"
+  [W_oo_app]="Не вдалося встановити застосунок ONLYOFFICE з магазину - встановіть пізніше в розділі Застосунки"
+  [L_dbmaint]="Обслуговування бази даних"
+  [L_upgrades]="Автоматичні оновлення безпеки"
+  [E_sha]="Не збіглася контрольна сума SHA256 для %s"
+  [L_oo_wait]="Очікування запуску OnlyOffice (перший запуск триває кілька хвилин)"
+  [L_oo_check]="Перевірка зв'язку Nextcloud - OnlyOffice"
+  [L_finish]="Збереження облікових даних і очищення"
+  [E_step]="Крок завершився помилкою. Останні рядки %s:"
+  [f_log]="Журнал встановлення:"
+  [t_nc_lang]="Мова Nextcloud"
+  [q_nc_lang]="Мова інтерфейсу Nextcloud за замовчуванням\n(кожен користувач може змінити її в особистих налаштуваннях):"
+  [nc_lang_other]="Інша (ввести код мови)"
+  [q_nc_lang_code]="Код мови Nextcloud (наприклад it, nl, pt_BR, zh_CN):"
+  [sum_lang]="Мова Nextcloud: %s"
+  [e_lang]="Невірний код мови: %s"
+)
+
+# shellcheck disable=SC2034
+declare -A I18N_de=(
+  [lang_title]="Sprache"
+  [lang_text]="Sprache des Installers wählen:"
+  [b_yes]="Ja" [b_no]="Nein" [b_ok]="OK" [b_cancel]="Abbrechen"
+  [h_sub]="LXC-Installer für Proxmox VE"
+  [cancelled]="Abgebrochen - es wurde nichts erstellt"
+  [failed_line]="Fehler in Zeile %s: %s"
+  [mode_title]="Installationsart"
+  [mode_text]="Installationsart wählen:"
+  [mode_default]="Standard  (CTID %s, %s CPU, %s MiB, %s, DHCP)"
+  [mode_custom]="Benutzerdefiniert (Container, Speicher, Netzwerk, Versionen...)"
+  [t_container]="Container" [t_data]="Datenvolume" [t_network]="Netzwerk"
+  [t_video]="Video-Vorschaubilder" [t_summary]="Zusammenfassung"
+  [t_imaginary_menu]="Imaginary (schnelle Vorschauen)"
+  [t_sys_storage]="Speicher für Systemdisk" [t_data_storage]="Speicher für Datenvolume"
+  [select_storage]="Speicher wählen:" [storage_free]="%-8s frei %s GiB"
+  [q_ctid]="Container-ID:" [q_hostname]="Hostname:" [q_cores]="CPU-Kerne:"
+  [q_ram]="RAM (MiB):" [q_swap]="Swap (MiB):" [q_disk]="Größe der Systemdisk (GiB):"
+  [q_data_size]="Größe des Datenvolumes (GiB):" [q_data_path]="Pfad für Daten im Container:"
+  [q_tags]="Proxmox-Tags, getrennt durch ';':" [q_bridge]="Bridge:"
+  [q_ip]="IPv4: 'dhcp' oder CIDR (z. B. 192.168.1.50/24):" [q_gw]="Gateway:"
+  [q_dns]="DNS-Server (leer = wie Host):"
+  [q_version]="Nextcloud-Version ('latest' oder z. B. 35.0.3):"
+  [q_admin_pass]="Admin-Passwort (leer = generieren):"
+  [q_phone]="Standard-Telefonregion (GB, DE, UA...), leer = überspringen:"
+  [q_upload]="PHP-Upload-Limit pro Anfrage (z. B. 16G):"
+  [q_ffmpeg]="ffmpeg für Video-Vorschaubilder installieren?"
+  [q_domain]="Öffentliche Domain (z. B. cloud.example.com), leer = nur LAN:"
+  [q_proxy]="IP des Reverse Proxy, leer = keiner:"
+  [q_admin_user]="Admin-Benutzername:"
+  [im_text]="Wie sollen Vorschauen erzeugt werden?"
+  [im_local]="Imaginary hier installieren (Docker in diesem LXC, 127.0.0.1)"
+  [im_external]="Vorhandenes Imaginary nutzen (URL angeben)"
+  [im_none]="Kein Imaginary (eingebaute PHP-Vorschauen)"
+  [q_im_url]="URL des vorhandenen Imaginary (z. B. http://192.168.1.10:9000):"
+  [q_oo]="OnlyOffice Document Server installieren?\n\nLäuft in Docker in diesem LXC und wird mit Nextcloud verbunden.\nBenötigt ca. 2-3 GB RAM und ~5 GB Speicher."
+  [q_oo_domain]="Öffentliche Domain für OnlyOffice (z. B. office.example.com).\nLeer = http://<LXC-IP>:%s (nur LAN):"
+  [q_oo_image]="Docker-Image:"
+  [q_oo_port]="Port für OnlyOffice im LXC (Ziel des Reverse Proxy):"
+  [none]="keine"
+  [sum_ct]="CTID %s (%s), %s CPU, %s MiB RAM"
+  [sum_disks]="System: %s %s GiB   Daten: %s %s GiB -> %s"
+  [sum_net]="Netzwerk: %s, %s"
+  [sum_nc]="Nextcloud %s, Domain: %s, Proxy: %s"
+  [sum_admin]="Admin: %s"
+  [sum_im]="Imaginary: %s, ffmpeg: %s"
+  [sum_oo]="OnlyOffice: %s"
+  [sum_auto]="(RAM/Disk werden automatisch erhöht, falls OnlyOffice mehr braucht)"
+  [sum_q]="Container jetzt erstellen?"
+  [e_no_storage]="Kein aktiver Speicher mit Inhalt '%s'"
+  [e_root]="Als root auf dem Proxmox-Host ausführen"
+  [e_notpve]="Dies ist kein Proxmox-VE-Host"
+  [e_nopct]="'pct' nicht gefunden"
+  [e_ctid]="Ungültige CTID: %s"
+  [e_num]="%s muss eine Zahl sein (erhalten '%s')"
+  [e_inuse]="ID %s ist bereits belegt"
+  [e_cidr]="IP muss im CIDR-Format sein, z. B. 192.168.1.50/24"
+  [e_gw]="Für eine statische IP wird ein Gateway benötigt"
+  [e_version]="Ungültige Version: %s"
+  [e_im_url]="Imaginary-URL muss wie http://192.168.1.10:9000 aussehen (erhalten '%s')"
+  [e_im_mode]="IMAGINARY_MODE muss local, external oder none sein"
+  [e_oo_domain]="Ungültige OnlyOffice-Domain: %s"
+  [e_oo_port]="Ungültiger OnlyOffice-Port: %s (nicht 80 oder 9000)"
+  [w_oo_ram]="OnlyOffice braucht mehr Speicher: RAM von %s auf %s MiB erhöht"
+  [w_oo_disk]="OnlyOffice-Image ist groß: Systemdisk von %s auf %s GiB erhöht"
+  [i_tpl_update]="Vorlagenliste wird aktualisiert"
+  [e_tpl_storage]="Kein Speicher für Vorlagen (vztmpl)"
+  [e_tpl_notfound]="Ubuntu-26.04-Vorlage nicht gefunden (pveam available)"
+  [i_tpl_download]="Lade %s herunter"
+  [ok_tpl]="Vorlage: %s"
+  [i_create]="Erstelle LXC %s"
+  [ok_created]="LXC %s erstellt"
+  [i_start]="Starte LXC %s"
+  [ok_net]="Netzwerk ist bereit"
+  [e_net]="Kein Netzwerk im Container nach 60 s"
+  [i_install]="Installation im Container (5-15 Min.)"
+  [e_install]="Installation im LXC %s fehlgeschlagen (siehe Ausgabe oben)"
+  [hint_destroy]="Unvollständigen Container entfernen:"
+  [ok_installed]="Nextcloud installiert"
+  [ok_notes]="Proxmox-Notizen gesetzt"
+  [ok_occ]="Nextcloud antwortet (occ status)"
+  [w_occ]="occ status hat keine laufende Instanz bestätigt"
+  [ok_web]="Webserver antwortet auf /status.php"
+  [w_web]="Webserver hat nicht auf /status.php geantwortet"
+  [ok_im]="Imaginary antwortet unter %s (%s)"
+  [w_im_local]="Imaginary antwortet nicht (pct exec %s -- docker logs imaginary)"
+  [w_im_ext]="Externes Imaginary %s antwortet nicht aus diesem LXC"
+  [ok_oo]="OnlyOffice läuft auf Port %s"
+  [ok_oo_conn]="Nextcloud ist mit OnlyOffice verbunden"
+  [w_oo_conn]="Nextcloud ist noch nicht mit OnlyOffice verbunden (occ onlyoffice:documentserver --check)"
+  [w_oo_health]="OnlyOffice ist noch nicht bereit (pct exec %s -- docker logs onlyoffice)"
+  [f_ready]="Nextcloud ist bereit!"
+  [f_lan]="URL (LAN):"
+  [f_public]="URL (öffentlich):"
+  [f_proxy_hint]="(Reverse Proxy auf http://%s:80 zeigen lassen)"
+  [f_oo_hint]="(Reverse Proxy auf http://%s:%s zeigen lassen, WebSockets aktivieren)"
+  [f_admin_user]="Admin-Benutzer:"
+  [f_admin_pass]="Admin-Passwort:"
+  [f_creds]="Zugangsdaten sind im Container gespeichert:"
+  [L_locale]="Systemsprache (Locale)" [L_upgrade]="Systemaktualisierung"
+  [L_pkgs]="Pakete: Apache, PHP, PostgreSQL, Redis"
+  [L_php]="PHP-%s-Einstellungen" [L_db]="PostgreSQL-Datenbank"
+  [L_dl]="Lade Nextcloud %s herunter" [L_apache]="Apache-Webserver"
+  [L_ncinst]="Installiere Nextcloud" [L_cfg]="Konfiguration"
+  [L_cron]="Hintergrundjobs (cron)" [L_docker]="Docker"
+  [L_im_local]="Imaginary (Docker, 127.0.0.1:9000)"
+  [L_im]="Vorschauen über Imaginary: %s (%s)"
+  [W_im_local]="Imaginary antwortet noch nicht auf /health - prüfen: docker logs imaginary"
+  [W_im_ext]="%s antwortet nicht auf /health - prüfen, ob es läuft und diesen LXC zulässt (Port/Firewall)"
+  [L_oo]="OnlyOffice Document Server (%s, Port %s) - der erste Start dauert einige Minuten"
+  [W_oo_health]="OnlyOffice ist noch nicht bereit - prüfen: docker logs onlyoffice"
+  [L_oo_app]="Nextcloud-App ONLYOFFICE"
+  [L_oo_conn]="ONLYOFFICE mit Nextcloud verbunden"
+  [W_oo_proxy]="ONLYOFFICE noch nicht verbunden - Proxy für %s einrichten, dann: occ onlyoffice:documentserver --check"
+  [W_oo_wait]="ONLYOFFICE noch nicht verbunden - einige Minuten warten, dann: occ onlyoffice:documentserver --check"
+  [W_oo_app]="ONLYOFFICE-App konnte nicht aus dem App Store installiert werden - später unter Apps installieren"
+  [L_dbmaint]="Datenbankwartung"
+  [L_upgrades]="Automatische Sicherheitsupdates"
+  [E_sha]="SHA256-Prüfsumme stimmt nicht für %s"
+  [L_oo_wait]="Warte auf den Start von OnlyOffice (der erste Start dauert einige Minuten)"
+  [L_oo_check]="Prüfe die Verbindung Nextcloud - OnlyOffice"
+  [L_finish]="Zugangsdaten speichern und aufräumen"
+  [E_step]="Schritt fehlgeschlagen. Letzte Zeilen von %s:"
+  [f_log]="Installationsprotokoll:"
+  [t_nc_lang]="Nextcloud-Sprache"
+  [q_nc_lang]="Standardsprache der Nextcloud-Oberfläche\n(jeder Benutzer kann sie in den persönlichen Einstellungen ändern):"
+  [nc_lang_other]="Andere (Sprachcode eingeben)"
+  [q_nc_lang_code]="Nextcloud-Sprachcode (z. B. it, nl, pt_BR, zh_CN):"
+  [sum_lang]="Nextcloud-Sprache: %s"
+  [e_lang]="Ungültiger Sprachcode: %s"
+)
+
+# shellcheck disable=SC2034
+declare -A I18N_pl=(
+  [lang_title]="Język"
+  [lang_text]="Wybierz język instalatora:"
+  [b_yes]="Tak"
+  [b_no]="Nie"
+  [b_ok]="OK"
+  [b_cancel]="Anuluj"
+  [h_sub]="Instalator LXC dla Proxmox VE"
+  [cancelled]="Anulowano - nic nie zostało utworzone"
+  [failed_line]="Błąd w linii %s: %s"
+  [mode_title]="Typ instalacji"
+  [mode_text]="Wybierz typ instalacji:"
+  [mode_default]="Domyślne ustawienia  (CTID %s, %s CPU, %s MiB, %s, DHCP)"
+  [mode_custom]="Własne ustawienia   (kontener, magazyny, sieć, wersje...)"
+  [t_container]="Kontener"
+  [t_data]="Wolumen danych"
+  [t_network]="Sieć"
+  [t_video]="Miniatury wideo"
+  [t_summary]="Podsumowanie"
+  [t_imaginary_menu]="Imaginary (szybkie podglądy)"
+  [t_sys_storage]="Magazyn dysku systemowego"
+  [t_data_storage]="Magazyn wolumenu danych"
+  [select_storage]="Wybierz magazyn:"
+  [storage_free]="%-8s wolne %s GiB"
+  [q_ctid]="ID kontenera:"
+  [q_hostname]="Nazwa hosta:"
+  [q_cores]="Rdzenie CPU:"
+  [q_ram]="RAM (MiB):"
+  [q_swap]="Swap (MiB):"
+  [q_disk]="Rozmiar dysku systemowego (GiB):"
+  [q_data_size]="Rozmiar wolumenu danych (GiB):"
+  [q_data_path]="Ścieżka danych wewnątrz kontenera:"
+  [q_tags]="Tagi Proxmox, oddzielone ';':"
+  [q_bridge]="Mostek sieciowy:"
+  [q_ip]="IPv4: 'dhcp' lub CIDR (np. 192.168.1.50/24):"
+  [q_gw]="Brama:"
+  [q_dns]="Serwer DNS (puste = jak na hoście):"
+  [q_version]="Wersja Nextcloud ('latest' lub np. 35.0.3):"
+  [q_admin_pass]="Hasło administratora (puste = wygeneruj):"
+  [q_phone]="Domyślny region telefonów (GB, DE, PL...), puste = pomiń:"
+  [q_upload]="Limit wysyłania PHP na żądanie (np. 16G):"
+  [q_ffmpeg]="Zainstalować ffmpeg dla miniatur wideo?"
+  [q_domain]="Domena publiczna (np. cloud.example.com), puste = tylko LAN:"
+  [q_proxy]="IP reverse proxy, puste = brak:"
+  [q_admin_user]="Nazwa administratora:"
+  [im_text]="Jak generować podglądy?"
+  [im_local]="Zainstaluj Imaginary tutaj (Docker w tym LXC, 127.0.0.1)"
+  [im_external]="Użyj istniejącego Imaginary (podaj adres URL)"
+  [im_none]="Bez Imaginary (wbudowane podglądy PHP)"
+  [q_im_url]="Adres istniejącego Imaginary (np. http://192.168.1.10:9000):"
+  [q_oo]="Zainstalować OnlyOffice Document Server?\n\nDziała w Dockerze w tym LXC i jest łączony z Nextcloud.\nPotrzebuje ok. 2-3 GB RAM i ~5 GB dysku."
+  [q_oo_domain]="Domena publiczna dla OnlyOffice (np. office.example.com).\nPuste = http://<IP-LXC>:%s (tylko LAN):"
+  [q_oo_image]="Obraz Dockera:"
+  [q_oo_port]="Port OnlyOffice w LXC (cel reverse proxy):"
+  [none]="brak"
+  [sum_ct]="CTID %s (%s), %s CPU, %s MiB RAM"
+  [sum_disks]="System: %s %s GiB   Dane: %s %s GiB -> %s"
+  [sum_net]="Sieć: %s, %s"
+  [sum_nc]="Nextcloud %s, domena: %s, proxy: %s"
+  [sum_admin]="Administrator: %s"
+  [sum_im]="Imaginary: %s, ffmpeg: %s"
+  [sum_oo]="OnlyOffice: %s"
+  [sum_auto]="(RAM/dysk zostaną zwiększone automatycznie, jeśli OnlyOffice potrzebuje więcej)"
+  [sum_q]="Utworzyć kontener teraz?"
+  [e_no_storage]="Brak aktywnego magazynu z zawartością '%s'"
+  [e_root]="Uruchom jako root na hoście Proxmox"
+  [e_notpve]="To nie jest host Proxmox VE"
+  [e_nopct]="Nie znaleziono 'pct'"
+  [e_ctid]="Nieprawidłowy CTID: %s"
+  [e_num]="%s musi być liczbą (otrzymano '%s')"
+  [e_inuse]="ID %s jest już zajęte"
+  [e_cidr]="IP musi być w formacie CIDR, np. 192.168.1.50/24"
+  [e_gw]="Statyczny IP wymaga bramy"
+  [e_version]="Nieprawidłowa wersja: %s"
+  [e_im_url]="Adres Imaginary musi wyglądać jak http://192.168.1.10:9000 (otrzymano '%s')"
+  [e_im_mode]="IMAGINARY_MODE musi być local, external lub none"
+  [e_oo_domain]="Nieprawidłowa domena OnlyOffice: %s"
+  [e_oo_port]="Nieprawidłowy port OnlyOffice: %s (nie 80 ani 9000)"
+  [w_oo_ram]="OnlyOffice potrzebuje więcej pamięci: RAM zwiększono z %s do %s MiB"
+  [w_oo_disk]="Obraz OnlyOffice jest duży: dysk systemowy zwiększono z %s do %s GiB"
+  [i_tpl_update]="Aktualizacja listy szablonów"
+  [e_tpl_storage]="Brak magazynu dla szablonów (vztmpl)"
+  [e_tpl_notfound]="Nie znaleziono szablonu Ubuntu 26.04 (pveam available)"
+  [i_tpl_download]="Pobieranie %s"
+  [ok_tpl]="Szablon: %s"
+  [i_create]="Tworzenie LXC %s"
+  [ok_created]="LXC %s utworzony"
+  [i_start]="Uruchamianie LXC %s"
+  [ok_net]="Sieć działa"
+  [e_net]="Brak sieci w kontenerze po 60 s"
+  [i_install]="Instalacja wewnątrz kontenera (5-15 min)"
+  [e_install]="Instalacja w LXC %s nie powiodła się (zobacz komunikaty powyżej)"
+  [hint_destroy]="Usunięcie niedokończonego kontenera:"
+  [ok_installed]="Nextcloud zainstalowany"
+  [ok_notes]="Notatki Proxmox ustawione"
+  [ok_occ]="Nextcloud odpowiada (occ status)"
+  [w_occ]="occ status nie potwierdził działającej instancji"
+  [ok_web]="Serwer WWW odpowiada na /status.php"
+  [w_web]="Serwer WWW nie odpowiedział na /status.php"
+  [ok_im]="Imaginary odpowiada pod %s (%s)"
+  [w_im_local]="Imaginary nie odpowiada (pct exec %s -- docker logs imaginary)"
+  [w_im_ext]="Zewnętrzny Imaginary %s nie odpowiada z tego LXC"
+  [ok_oo]="OnlyOffice działa na porcie %s"
+  [ok_oo_conn]="Nextcloud jest połączony z OnlyOffice"
+  [w_oo_conn]="Nextcloud nie jest jeszcze połączony z OnlyOffice (occ onlyoffice:documentserver --check)"
+  [w_oo_health]="OnlyOffice nie jest jeszcze gotowy (pct exec %s -- docker logs onlyoffice)"
+  [f_ready]="Nextcloud jest gotowy!"
+  [f_lan]="Adres (LAN):"
+  [f_public]="Adres (publiczny):"
+  [f_proxy_hint]="(skieruj reverse proxy na http://%s:80)"
+  [f_oo_hint]="(skieruj reverse proxy na http://%s:%s, włącz WebSockets)"
+  [f_admin_user]="Administrator:"
+  [f_admin_pass]="Hasło:"
+  [f_creds]="Dane logowania zapisano w kontenerze:"
+  [L_locale]="Język systemu (locale)"
+  [L_upgrade]="Aktualizacja systemu"
+  [L_pkgs]="Pakiety: Apache, PHP, PostgreSQL, Redis"
+  [L_php]="Ustawienia PHP %s"
+  [L_db]="Baza danych PostgreSQL"
+  [L_dl]="Pobieranie Nextcloud %s"
+  [L_apache]="Serwer WWW Apache"
+  [L_ncinst]="Instalacja Nextcloud"
+  [L_cfg]="Konfiguracja"
+  [L_cron]="Zadania w tle (cron)"
+  [L_docker]="Docker"
+  [L_im_local]="Imaginary (Docker, 127.0.0.1:9000)"
+  [L_im]="Podglądy przez Imaginary: %s (%s)"
+  [W_im_local]="Imaginary jeszcze nie odpowiada na /health - sprawdź: docker logs imaginary"
+  [W_im_ext]="%s nie odpowiada na /health - sprawdź, czy działa i dopuszcza ten LXC (port/zapora)"
+  [L_oo]="OnlyOffice Document Server (%s, port %s) - pierwsze uruchomienie trwa kilka minut"
+  [W_oo_health]="OnlyOffice nie jest jeszcze gotowy - sprawdź: docker logs onlyoffice"
+  [L_oo_app]="Aplikacja ONLYOFFICE w Nextcloud"
+  [L_oo_conn]="ONLYOFFICE połączony z Nextcloud"
+  [W_oo_proxy]="ONLYOFFICE jeszcze niepołączony - skonfiguruj proxy dla %s, potem: occ onlyoffice:documentserver --check"
+  [W_oo_wait]="ONLYOFFICE jeszcze niepołączony - poczekaj kilka minut, potem: occ onlyoffice:documentserver --check"
+  [W_oo_app]="Nie udało się zainstalować aplikacji ONLYOFFICE ze sklepu - zainstaluj ją później w Aplikacjach"
+  [L_dbmaint]="Konserwacja bazy danych"
+  [L_upgrades]="Automatyczne aktualizacje bezpieczeństwa"
+  [E_sha]="Niezgodna suma SHA256 dla %s"
+  [L_oo_wait]="Oczekiwanie na start OnlyOffice (pierwsze uruchomienie trwa kilka minut)"
+  [L_oo_check]="Sprawdzanie połączenia Nextcloud - OnlyOffice"
+  [L_finish]="Zapisywanie danych logowania i sprzątanie"
+  [E_step]="Krok nie powiódł się. Ostatnie linie %s:"
+  [f_log]="Dziennik instalacji:"
+  [t_nc_lang]="Język Nextcloud"
+  [q_nc_lang]="Domyślny język interfejsu Nextcloud\n(każdy użytkownik może go zmienić w ustawieniach osobistych):"
+  [nc_lang_other]="Inny (podaj kod języka)"
+  [q_nc_lang_code]="Kod języka Nextcloud (np. it, nl, pt_BR, zh_CN):"
+  [sum_lang]="Język Nextcloud: %s"
+  [e_lang]="Nieprawidłowy kod języka: %s"
+)
+
+# shellcheck disable=SC2034
+declare -A I18N_fr=(
+  [lang_title]="Langue"
+  [lang_text]="Choisissez la langue de l'installateur :"
+  [b_yes]="Oui"
+  [b_no]="Non"
+  [b_ok]="OK"
+  [b_cancel]="Annuler"
+  [h_sub]="Installateur LXC pour Proxmox VE"
+  [cancelled]="Annulé - rien n'a été créé"
+  [failed_line]="Erreur à la ligne %s : %s"
+  [mode_title]="Type d'installation"
+  [mode_text]="Choisissez le type d'installation :"
+  [mode_default]="Paramètres par défaut  (CTID %s, %s CPU, %s Mio, %s, DHCP)"
+  [mode_custom]="Paramètres personnalisés (conteneur, stockage, réseau, versions...)"
+  [t_container]="Conteneur"
+  [t_data]="Volume de données"
+  [t_network]="Réseau"
+  [t_video]="Miniatures vidéo"
+  [t_summary]="Récapitulatif"
+  [t_imaginary_menu]="Imaginary (aperçus rapides)"
+  [t_sys_storage]="Stockage du disque système"
+  [t_data_storage]="Stockage du volume de données"
+  [select_storage]="Choisissez le stockage :"
+  [storage_free]="%-8s libre %s Gio"
+  [q_ctid]="ID du conteneur :"
+  [q_hostname]="Nom d'hôte :"
+  [q_cores]="Cœurs CPU :"
+  [q_ram]="RAM (Mio) :"
+  [q_swap]="Swap (Mio) :"
+  [q_disk]="Taille du disque système (Gio) :"
+  [q_data_size]="Taille du volume de données (Gio) :"
+  [q_data_path]="Chemin des données dans le conteneur :"
+  [q_tags]="Tags Proxmox, séparés par ';' :"
+  [q_bridge]="Pont réseau :"
+  [q_ip]="IPv4 : 'dhcp' ou CIDR (ex. 192.168.1.50/24) :"
+  [q_gw]="Passerelle :"
+  [q_dns]="Serveur DNS (vide = comme l'hôte) :"
+  [q_version]="Version de Nextcloud ('latest' ou ex. 35.0.3) :"
+  [q_admin_pass]="Mot de passe admin (vide = générer) :"
+  [q_phone]="Région téléphonique par défaut (GB, DE, FR...), vide = ignorer :"
+  [q_upload]="Limite d'envoi PHP par requête (ex. 16G) :"
+  [q_ffmpeg]="Installer ffmpeg pour les miniatures vidéo ?"
+  [q_domain]="Domaine public (ex. cloud.example.com), vide = LAN uniquement :"
+  [q_proxy]="IP du reverse proxy, vide = aucun :"
+  [q_admin_user]="Nom de l'administrateur :"
+  [im_text]="Comment générer les aperçus ?"
+  [im_local]="Installer Imaginary ici (Docker dans ce LXC, 127.0.0.1)"
+  [im_external]="Utiliser un Imaginary existant (saisir son URL)"
+  [im_none]="Sans Imaginary (aperçus PHP intégrés)"
+  [q_im_url]="URL de l'Imaginary existant (ex. http://192.168.1.10:9000) :"
+  [q_oo]="Installer OnlyOffice Document Server ?\n\nTourne dans Docker dans ce LXC et est connecté à Nextcloud.\nNécessite environ 2-3 Go de RAM et ~5 Go de disque."
+  [q_oo_domain]="Domaine public pour OnlyOffice (ex. office.example.com).\nVide = http://<IP-LXC>:%s (LAN uniquement) :"
+  [q_oo_image]="Image Docker :"
+  [q_oo_port]="Port d'OnlyOffice sur le LXC (cible du reverse proxy) :"
+  [none]="aucun"
+  [sum_ct]="CTID %s (%s), %s CPU, %s Mio de RAM"
+  [sum_disks]="Système : %s %s Gio   Données : %s %s Gio -> %s"
+  [sum_net]="Réseau : %s, %s"
+  [sum_nc]="Nextcloud %s, domaine : %s, proxy : %s"
+  [sum_admin]="Admin : %s"
+  [sum_im]="Imaginary : %s, ffmpeg : %s"
+  [sum_oo]="OnlyOffice : %s"
+  [sum_auto]="(RAM/disque augmentés automatiquement si OnlyOffice en a besoin)"
+  [sum_q]="Créer le conteneur maintenant ?"
+  [e_no_storage]="Aucun stockage actif avec le contenu '%s'"
+  [e_root]="Exécutez en root sur l'hôte Proxmox"
+  [e_notpve]="Ce n'est pas un hôte Proxmox VE"
+  [e_nopct]="'pct' introuvable"
+  [e_ctid]="CTID invalide : %s"
+  [e_num]="%s doit être un nombre (reçu '%s')"
+  [e_inuse]="L'ID %s est déjà utilisé"
+  [e_cidr]="L'IP doit être au format CIDR, ex. 192.168.1.50/24"
+  [e_gw]="Une passerelle est requise pour une IP statique"
+  [e_version]="Version invalide : %s"
+  [e_im_url]="L'URL d'Imaginary doit ressembler à http://192.168.1.10:9000 (reçu '%s')"
+  [e_im_mode]="IMAGINARY_MODE doit être local, external ou none"
+  [e_oo_domain]="Domaine OnlyOffice invalide : %s"
+  [e_oo_port]="Port OnlyOffice invalide : %s (ni 80 ni 9000)"
+  [w_oo_ram]="OnlyOffice a besoin de plus de mémoire : RAM augmentée de %s à %s Mio"
+  [w_oo_disk]="L'image OnlyOffice est volumineuse : disque système augmenté de %s à %s Gio"
+  [i_tpl_update]="Mise à jour de la liste des modèles"
+  [e_tpl_storage]="Aucun stockage pour les modèles (vztmpl)"
+  [e_tpl_notfound]="Modèle Ubuntu 26.04 introuvable (pveam available)"
+  [i_tpl_download]="Téléchargement de %s"
+  [ok_tpl]="Modèle : %s"
+  [i_create]="Création du LXC %s"
+  [ok_created]="LXC %s créé"
+  [i_start]="Démarrage du LXC %s"
+  [ok_net]="Le réseau fonctionne"
+  [e_net]="Pas de réseau dans le conteneur après 60 s"
+  [i_install]="Installation dans le conteneur (5-15 min)"
+  [e_install]="L'installation dans le LXC %s a échoué (voir la sortie ci-dessus)"
+  [hint_destroy]="Pour supprimer le conteneur inachevé :"
+  [ok_installed]="Nextcloud installé"
+  [ok_notes]="Notes Proxmox définies"
+  [ok_occ]="Nextcloud répond (occ status)"
+  [w_occ]="occ status n'a pas confirmé une instance active"
+  [ok_web]="Le serveur web répond à /status.php"
+  [w_web]="Le serveur web n'a pas répondu à /status.php"
+  [ok_im]="Imaginary répond à %s (%s)"
+  [w_im_local]="Imaginary ne répond pas (pct exec %s -- docker logs imaginary)"
+  [w_im_ext]="L'Imaginary externe %s ne répond pas depuis ce LXC"
+  [ok_oo]="OnlyOffice fonctionne sur le port %s"
+  [ok_oo_conn]="Nextcloud est connecté à OnlyOffice"
+  [w_oo_conn]="Nextcloud n'est pas encore connecté à OnlyOffice (occ onlyoffice:documentserver --check)"
+  [w_oo_health]="OnlyOffice n'est pas encore prêt (pct exec %s -- docker logs onlyoffice)"
+  [f_ready]="Nextcloud est prêt !"
+  [f_lan]="Adresse (LAN) :"
+  [f_public]="Adresse (publique) :"
+  [f_proxy_hint]="(faites pointer le reverse proxy vers http://%s:80)"
+  [f_oo_hint]="(faites pointer le reverse proxy vers http://%s:%s, activez WebSockets)"
+  [f_admin_user]="Admin :"
+  [f_admin_pass]="Mot de passe :"
+  [f_creds]="Les identifiants sont enregistrés dans le conteneur :"
+  [L_locale]="Langue du système (locale)"
+  [L_upgrade]="Mise à jour du système"
+  [L_pkgs]="Paquets : Apache, PHP, PostgreSQL, Redis"
+  [L_php]="Paramètres PHP %s"
+  [L_db]="Base de données PostgreSQL"
+  [L_dl]="Téléchargement de Nextcloud %s"
+  [L_apache]="Serveur web Apache"
+  [L_ncinst]="Installation de Nextcloud"
+  [L_cfg]="Configuration"
+  [L_cron]="Tâches de fond (cron)"
+  [L_docker]="Docker"
+  [L_im_local]="Imaginary (Docker, 127.0.0.1:9000)"
+  [L_im]="Aperçus via Imaginary : %s (%s)"
+  [W_im_local]="Imaginary ne répond pas encore à /health - vérifiez : docker logs imaginary"
+  [W_im_ext]="%s ne répond pas à /health - vérifiez qu'il tourne et autorise ce LXC (port/pare-feu)"
+  [L_oo]="OnlyOffice Document Server (%s, port %s) - le premier démarrage prend quelques minutes"
+  [W_oo_health]="OnlyOffice n'est pas encore prêt - vérifiez : docker logs onlyoffice"
+  [L_oo_app]="Application ONLYOFFICE pour Nextcloud"
+  [L_oo_conn]="ONLYOFFICE connecté à Nextcloud"
+  [W_oo_proxy]="ONLYOFFICE pas encore connecté - configurez le proxy pour %s, puis : occ onlyoffice:documentserver --check"
+  [W_oo_wait]="ONLYOFFICE pas encore connecté - attendez quelques minutes, puis : occ onlyoffice:documentserver --check"
+  [W_oo_app]="Impossible d'installer l'application ONLYOFFICE depuis le magasin - installez-la plus tard dans Applications"
+  [L_dbmaint]="Maintenance de la base de données"
+  [L_upgrades]="Mises à jour de sécurité automatiques"
+  [E_sha]="Somme SHA256 incorrecte pour %s"
+  [L_oo_wait]="Attente du démarrage d'OnlyOffice (le premier démarrage prend quelques minutes)"
+  [L_oo_check]="Vérification de la connexion Nextcloud - OnlyOffice"
+  [L_finish]="Enregistrement des identifiants et nettoyage"
+  [E_step]="L'étape a échoué. Dernières lignes de %s :"
+  [f_log]="Journal d'installation :"
+  [t_nc_lang]="Langue de Nextcloud"
+  [q_nc_lang]="Langue par défaut de l'interface Nextcloud\n(chaque utilisateur peut la changer dans ses paramètres personnels) :"
+  [nc_lang_other]="Autre (saisir un code de langue)"
+  [q_nc_lang_code]="Code de langue Nextcloud (ex. it, nl, pt_BR, zh_CN) :"
+  [sum_lang]="Langue de Nextcloud : %s"
+  [e_lang]="Code de langue invalide : %s"
+)
+
+# shellcheck disable=SC2034
+declare -A I18N_es=(
+  [lang_title]="Idioma"
+  [lang_text]="Elige el idioma del instalador:"
+  [b_yes]="Sí"
+  [b_no]="No"
+  [b_ok]="Aceptar"
+  [b_cancel]="Cancelar"
+  [h_sub]="Instalador LXC para Proxmox VE"
+  [cancelled]="Cancelado - no se creó nada"
+  [failed_line]="Error en la línea %s: %s"
+  [mode_title]="Tipo de instalación"
+  [mode_text]="Elige el tipo de instalación:"
+  [mode_default]="Configuración predeterminada  (CTID %s, %s CPU, %s MiB, %s, DHCP)"
+  [mode_custom]="Configuración personalizada (contenedor, almacenamiento, red, versiones...)"
+  [t_container]="Contenedor"
+  [t_data]="Volumen de datos"
+  [t_network]="Red"
+  [t_video]="Miniaturas de vídeo"
+  [t_summary]="Resumen"
+  [t_imaginary_menu]="Imaginary (vistas previas rápidas)"
+  [t_sys_storage]="Almacenamiento del disco del sistema"
+  [t_data_storage]="Almacenamiento del volumen de datos"
+  [select_storage]="Elige el almacenamiento:"
+  [storage_free]="%-8s libre %s GiB"
+  [q_ctid]="ID del contenedor:"
+  [q_hostname]="Nombre de host:"
+  [q_cores]="Núcleos de CPU:"
+  [q_ram]="RAM (MiB):"
+  [q_swap]="Swap (MiB):"
+  [q_disk]="Tamaño del disco del sistema (GiB):"
+  [q_data_size]="Tamaño del volumen de datos (GiB):"
+  [q_data_path]="Ruta de los datos dentro del contenedor:"
+  [q_tags]="Etiquetas de Proxmox, separadas por ';':"
+  [q_bridge]="Puente de red:"
+  [q_ip]="IPv4: 'dhcp' o CIDR (p. ej. 192.168.1.50/24):"
+  [q_gw]="Puerta de enlace:"
+  [q_dns]="Servidor DNS (vacío = igual que el host):"
+  [q_version]="Versión de Nextcloud ('latest' o p. ej. 35.0.3):"
+  [q_admin_pass]="Contraseña del administrador (vacío = generar):"
+  [q_phone]="Región telefónica predeterminada (GB, DE, ES...), vacío = omitir:"
+  [q_upload]="Límite de subida de PHP por solicitud (p. ej. 16G):"
+  [q_ffmpeg]="¿Instalar ffmpeg para miniaturas de vídeo?"
+  [q_domain]="Dominio público (p. ej. cloud.example.com), vacío = solo LAN:"
+  [q_proxy]="IP del proxy inverso, vacío = ninguno:"
+  [q_admin_user]="Nombre del administrador:"
+  [im_text]="¿Cómo generar las vistas previas?"
+  [im_local]="Instalar Imaginary aquí (Docker en este LXC, 127.0.0.1)"
+  [im_external]="Usar un Imaginary existente (indicar su URL)"
+  [im_none]="Sin Imaginary (vistas previas PHP integradas)"
+  [q_im_url]="URL del Imaginary existente (p. ej. http://192.168.1.10:9000):"
+  [q_oo]="¿Instalar OnlyOffice Document Server?\n\nSe ejecuta en Docker dentro de este LXC y se conecta a Nextcloud.\nNecesita unos 2-3 GB de RAM y ~5 GB de disco."
+  [q_oo_domain]="Dominio público para OnlyOffice (p. ej. office.example.com).\nVacío = http://<IP-LXC>:%s (solo LAN):"
+  [q_oo_image]="Imagen de Docker:"
+  [q_oo_port]="Puerto de OnlyOffice en el LXC (destino del proxy inverso):"
+  [none]="ninguno"
+  [sum_ct]="CTID %s (%s), %s CPU, %s MiB de RAM"
+  [sum_disks]="Sistema: %s %s GiB   Datos: %s %s GiB -> %s"
+  [sum_net]="Red: %s, %s"
+  [sum_nc]="Nextcloud %s, dominio: %s, proxy: %s"
+  [sum_admin]="Administrador: %s"
+  [sum_im]="Imaginary: %s, ffmpeg: %s"
+  [sum_oo]="OnlyOffice: %s"
+  [sum_auto]="(la RAM y el disco se aumentan automáticamente si OnlyOffice necesita más)"
+  [sum_q]="¿Crear el contenedor ahora?"
+  [e_no_storage]="No hay almacenamiento activo con contenido '%s'"
+  [e_root]="Ejecuta como root en el host Proxmox"
+  [e_notpve]="Este no es un host Proxmox VE"
+  [e_nopct]="No se encontró 'pct'"
+  [e_ctid]="CTID no válido: %s"
+  [e_num]="%s debe ser un número (se recibió '%s')"
+  [e_inuse]="El ID %s ya está en uso"
+  [e_cidr]="La IP debe estar en formato CIDR, p. ej. 192.168.1.50/24"
+  [e_gw]="Una IP estática necesita una puerta de enlace"
+  [e_version]="Versión no válida: %s"
+  [e_im_url]="La URL de Imaginary debe ser como http://192.168.1.10:9000 (se recibió '%s')"
+  [e_im_mode]="IMAGINARY_MODE debe ser local, external o none"
+  [e_oo_domain]="Dominio de OnlyOffice no válido: %s"
+  [e_oo_port]="Puerto de OnlyOffice no válido: %s (ni 80 ni 9000)"
+  [w_oo_ram]="OnlyOffice necesita más memoria: RAM aumentada de %s a %s MiB"
+  [w_oo_disk]="La imagen de OnlyOffice es grande: disco del sistema aumentado de %s a %s GiB"
+  [i_tpl_update]="Actualizando la lista de plantillas"
+  [e_tpl_storage]="No hay almacenamiento para plantillas (vztmpl)"
+  [e_tpl_notfound]="No se encontró la plantilla de Ubuntu 26.04 (pveam available)"
+  [i_tpl_download]="Descargando %s"
+  [ok_tpl]="Plantilla: %s"
+  [i_create]="Creando el LXC %s"
+  [ok_created]="LXC %s creado"
+  [i_start]="Iniciando el LXC %s"
+  [ok_net]="La red funciona"
+  [e_net]="Sin red en el contenedor tras 60 s"
+  [i_install]="Instalando dentro del contenedor (5-15 min)"
+  [e_install]="La instalación en el LXC %s falló (ver la salida de arriba)"
+  [hint_destroy]="Para eliminar el contenedor incompleto:"
+  [ok_installed]="Nextcloud instalado"
+  [ok_notes]="Notas de Proxmox establecidas"
+  [ok_occ]="Nextcloud responde (occ status)"
+  [w_occ]="occ status no confirmó una instancia en funcionamiento"
+  [ok_web]="El servidor web responde a /status.php"
+  [w_web]="El servidor web no respondió a /status.php"
+  [ok_im]="Imaginary responde en %s (%s)"
+  [w_im_local]="Imaginary no responde (pct exec %s -- docker logs imaginary)"
+  [w_im_ext]="El Imaginary externo %s no responde desde este LXC"
+  [ok_oo]="OnlyOffice funciona en el puerto %s"
+  [ok_oo_conn]="Nextcloud está conectado a OnlyOffice"
+  [w_oo_conn]="Nextcloud aún no está conectado a OnlyOffice (occ onlyoffice:documentserver --check)"
+  [w_oo_health]="OnlyOffice aún no está listo (pct exec %s -- docker logs onlyoffice)"
+  [f_ready]="¡Nextcloud está listo!"
+  [f_lan]="Dirección (LAN):"
+  [f_public]="Dirección (pública):"
+  [f_proxy_hint]="(apunta el proxy inverso a http://%s:80)"
+  [f_oo_hint]="(apunta el proxy inverso a http://%s:%s, activa WebSockets)"
+  [f_admin_user]="Administrador:"
+  [f_admin_pass]="Contraseña:"
+  [f_creds]="Las credenciales se guardaron en el contenedor:"
+  [L_locale]="Idioma del sistema (locale)"
+  [L_upgrade]="Actualización del sistema"
+  [L_pkgs]="Paquetes: Apache, PHP, PostgreSQL, Redis"
+  [L_php]="Ajustes de PHP %s"
+  [L_db]="Base de datos PostgreSQL"
+  [L_dl]="Descargando Nextcloud %s"
+  [L_apache]="Servidor web Apache"
+  [L_ncinst]="Instalando Nextcloud"
+  [L_cfg]="Configuración"
+  [L_cron]="Tareas en segundo plano (cron)"
+  [L_docker]="Docker"
+  [L_im_local]="Imaginary (Docker, 127.0.0.1:9000)"
+  [L_im]="Vistas previas con Imaginary: %s (%s)"
+  [W_im_local]="Imaginary aún no responde a /health - revisa: docker logs imaginary"
+  [W_im_ext]="%s no responde a /health - comprueba que funciona y permite este LXC (puerto/cortafuegos)"
+  [L_oo]="OnlyOffice Document Server (%s, puerto %s) - el primer arranque tarda unos minutos"
+  [W_oo_health]="OnlyOffice aún no está listo - revisa: docker logs onlyoffice"
+  [L_oo_app]="Aplicación ONLYOFFICE para Nextcloud"
+  [L_oo_conn]="ONLYOFFICE conectado a Nextcloud"
+  [W_oo_proxy]="ONLYOFFICE aún no conectado - configura el proxy para %s y luego: occ onlyoffice:documentserver --check"
+  [W_oo_wait]="ONLYOFFICE aún no conectado - espera unos minutos y luego: occ onlyoffice:documentserver --check"
+  [W_oo_app]="No se pudo instalar la aplicación ONLYOFFICE desde la tienda - instálala más tarde en Aplicaciones"
+  [L_dbmaint]="Mantenimiento de la base de datos"
+  [L_upgrades]="Actualizaciones de seguridad automáticas"
+  [E_sha]="La suma SHA256 no coincide para %s"
+  [L_oo_wait]="Esperando a que arranque OnlyOffice (el primer arranque tarda unos minutos)"
+  [L_oo_check]="Comprobando la conexión Nextcloud - OnlyOffice"
+  [L_finish]="Guardando credenciales y limpiando"
+  [E_step]="El paso falló. Últimas líneas de %s:"
+  [f_log]="Registro de instalación:"
+  [t_nc_lang]="Idioma de Nextcloud"
+  [q_nc_lang]="Idioma predeterminado de la interfaz de Nextcloud\n(cada usuario puede cambiarlo en su configuración personal):"
+  [nc_lang_other]="Otro (introducir un código de idioma)"
+  [q_nc_lang_code]="Código de idioma de Nextcloud (p. ej. it, nl, pt_BR, zh_CN):"
+  [sum_lang]="Idioma de Nextcloud: %s"
+  [e_lang]="Código de idioma no válido: %s"
+)
+
+# shellcheck disable=SC2034
+declare -A I18N_it=(
+  [lang_title]="Lingua"
+  [lang_text]="Scegli la lingua dell'installer:"
+  [b_yes]="Sì"
+  [b_no]="No"
+  [b_ok]="OK"
+  [b_cancel]="Annulla"
+  [h_sub]="Installer LXC per Proxmox VE"
+  [cancelled]="Annullato - non è stato creato nulla"
+  [failed_line]="Errore alla riga %s: %s"
+  [mode_title]="Tipo di installazione"
+  [mode_text]="Scegli il tipo di installazione:"
+  [mode_default]="Impostazioni predefinite  (CTID %s, %s CPU, %s MiB, %s, DHCP)"
+  [mode_custom]="Impostazioni personalizzate (container, storage, rete, versioni...)"
+  [t_container]="Container"
+  [t_data]="Volume dati"
+  [t_network]="Rete"
+  [t_video]="Miniature video"
+  [t_summary]="Riepilogo"
+  [t_imaginary_menu]="Imaginary (anteprime veloci)"
+  [t_sys_storage]="Storage del disco di sistema"
+  [t_data_storage]="Storage del volume dati"
+  [select_storage]="Scegli lo storage:"
+  [storage_free]="%-8s liberi %s GiB"
+  [q_ctid]="ID del container:"
+  [q_hostname]="Nome host:"
+  [q_cores]="Core CPU:"
+  [q_ram]="RAM (MiB):"
+  [q_swap]="Swap (MiB):"
+  [q_disk]="Dimensione del disco di sistema (GiB):"
+  [q_data_size]="Dimensione del volume dati (GiB):"
+  [q_data_path]="Percorso dei dati nel container:"
+  [q_tags]="Tag Proxmox, separati da ';':"
+  [q_bridge]="Bridge di rete:"
+  [q_ip]="IPv4: 'dhcp' o CIDR (es. 192.168.1.50/24):"
+  [q_gw]="Gateway:"
+  [q_dns]="Server DNS (vuoto = come l'host):"
+  [q_version]="Versione di Nextcloud ('latest' o es. 35.0.3):"
+  [q_admin_pass]="Password dell'amministratore (vuoto = genera):"
+  [q_phone]="Regione telefonica predefinita (GB, DE, IT...), vuoto = salta:"
+  [q_upload]="Limite di upload PHP per richiesta (es. 16G):"
+  [q_ffmpeg]="Installare ffmpeg per le miniature video?"
+  [q_domain]="Dominio pubblico (es. cloud.example.com), vuoto = solo LAN:"
+  [q_proxy]="IP del reverse proxy, vuoto = nessuno:"
+  [q_admin_user]="Nome dell'amministratore:"
+  [im_text]="Come generare le anteprime?"
+  [im_local]="Installa Imaginary qui (Docker in questo LXC, 127.0.0.1)"
+  [im_external]="Usa un Imaginary esistente (inserisci l'URL)"
+  [im_none]="Senza Imaginary (anteprime PHP integrate)"
+  [q_im_url]="URL dell'Imaginary esistente (es. http://192.168.1.10:9000):"
+  [q_oo]="Installare OnlyOffice Document Server?\n\nGira in Docker in questo LXC ed è collegato a Nextcloud.\nRichiede circa 2-3 GB di RAM e ~5 GB di disco."
+  [q_oo_domain]="Dominio pubblico per OnlyOffice (es. office.example.com).\nVuoto = http://<IP-LXC>:%s (solo LAN):"
+  [q_oo_image]="Immagine Docker:"
+  [q_oo_port]="Porta di OnlyOffice nel LXC (destinazione del reverse proxy):"
+  [none]="nessuno"
+  [sum_ct]="CTID %s (%s), %s CPU, %s MiB di RAM"
+  [sum_disks]="Sistema: %s %s GiB   Dati: %s %s GiB -> %s"
+  [sum_net]="Rete: %s, %s"
+  [sum_nc]="Nextcloud %s, dominio: %s, proxy: %s"
+  [sum_admin]="Amministratore: %s"
+  [sum_im]="Imaginary: %s, ffmpeg: %s"
+  [sum_oo]="OnlyOffice: %s"
+  [sum_auto]="(RAM e disco vengono aumentati automaticamente se OnlyOffice ne ha bisogno)"
+  [sum_q]="Creare il container ora?"
+  [e_no_storage]="Nessuno storage attivo con contenuto '%s'"
+  [e_root]="Esegui come root sull'host Proxmox"
+  [e_notpve]="Questo non è un host Proxmox VE"
+  [e_nopct]="'pct' non trovato"
+  [e_ctid]="CTID non valido: %s"
+  [e_num]="%s deve essere un numero (ricevuto '%s')"
+  [e_inuse]="L'ID %s è già in uso"
+  [e_cidr]="L'IP deve essere in formato CIDR, es. 192.168.1.50/24"
+  [e_gw]="Un IP statico richiede un gateway"
+  [e_version]="Versione non valida: %s"
+  [e_im_url]="L'URL di Imaginary deve essere come http://192.168.1.10:9000 (ricevuto '%s')"
+  [e_im_mode]="IMAGINARY_MODE deve essere local, external o none"
+  [e_oo_domain]="Dominio OnlyOffice non valido: %s"
+  [e_oo_port]="Porta OnlyOffice non valida: %s (non 80 né 9000)"
+  [w_oo_ram]="OnlyOffice richiede più memoria: RAM aumentata da %s a %s MiB"
+  [w_oo_disk]="L'immagine di OnlyOffice è grande: disco di sistema aumentato da %s a %s GiB"
+  [i_tpl_update]="Aggiornamento dell'elenco dei template"
+  [e_tpl_storage]="Nessuno storage per i template (vztmpl)"
+  [e_tpl_notfound]="Template Ubuntu 26.04 non trovato (pveam available)"
+  [i_tpl_download]="Download di %s"
+  [ok_tpl]="Template: %s"
+  [i_create]="Creazione del LXC %s"
+  [ok_created]="LXC %s creato"
+  [i_start]="Avvio del LXC %s"
+  [ok_net]="La rete funziona"
+  [e_net]="Nessuna rete nel container dopo 60 s"
+  [i_install]="Installazione nel container (5-15 min)"
+  [e_install]="Installazione nel LXC %s non riuscita (vedi l'output sopra)"
+  [hint_destroy]="Per rimuovere il container incompleto:"
+  [ok_installed]="Nextcloud installato"
+  [ok_notes]="Note di Proxmox impostate"
+  [ok_occ]="Nextcloud risponde (occ status)"
+  [w_occ]="occ status non ha confermato un'istanza attiva"
+  [ok_web]="Il server web risponde a /status.php"
+  [w_web]="Il server web non ha risposto a /status.php"
+  [ok_im]="Imaginary risponde su %s (%s)"
+  [w_im_local]="Imaginary non risponde (pct exec %s -- docker logs imaginary)"
+  [w_im_ext]="L'Imaginary esterno %s non risponde da questo LXC"
+  [ok_oo]="OnlyOffice funziona sulla porta %s"
+  [ok_oo_conn]="Nextcloud è collegato a OnlyOffice"
+  [w_oo_conn]="Nextcloud non è ancora collegato a OnlyOffice (occ onlyoffice:documentserver --check)"
+  [w_oo_health]="OnlyOffice non è ancora pronto (pct exec %s -- docker logs onlyoffice)"
+  [f_ready]="Nextcloud è pronto!"
+  [f_lan]="Indirizzo (LAN):"
+  [f_public]="Indirizzo (pubblico):"
+  [f_proxy_hint]="(punta il reverse proxy su http://%s:80)"
+  [f_oo_hint]="(punta il reverse proxy su http://%s:%s, abilita i WebSocket)"
+  [f_admin_user]="Amministratore:"
+  [f_admin_pass]="Password:"
+  [f_creds]="Le credenziali sono salvate nel container:"
+  [L_locale]="Lingua di sistema (locale)"
+  [L_upgrade]="Aggiornamento del sistema"
+  [L_pkgs]="Pacchetti: Apache, PHP, PostgreSQL, Redis"
+  [L_php]="Impostazioni PHP %s"
+  [L_db]="Database PostgreSQL"
+  [L_dl]="Download di Nextcloud %s"
+  [L_apache]="Server web Apache"
+  [L_ncinst]="Installazione di Nextcloud"
+  [L_cfg]="Configurazione"
+  [L_cron]="Processi in background (cron)"
+  [L_docker]="Docker"
+  [L_im_local]="Imaginary (Docker, 127.0.0.1:9000)"
+  [L_im]="Anteprime tramite Imaginary: %s (%s)"
+  [W_im_local]="Imaginary non risponde ancora a /health - controlla: docker logs imaginary"
+  [W_im_ext]="%s non risponde a /health - verifica che sia attivo e consenta questo LXC (porta/firewall)"
+  [L_oo]="OnlyOffice Document Server (%s, porta %s) - il primo avvio richiede qualche minuto"
+  [W_oo_health]="OnlyOffice non è ancora pronto - controlla: docker logs onlyoffice"
+  [L_oo_app]="App ONLYOFFICE per Nextcloud"
+  [L_oo_conn]="ONLYOFFICE collegato a Nextcloud"
+  [W_oo_proxy]="ONLYOFFICE non ancora collegato - configura il proxy per %s, poi: occ onlyoffice:documentserver --check"
+  [W_oo_wait]="ONLYOFFICE non ancora collegato - attendi qualche minuto, poi: occ onlyoffice:documentserver --check"
+  [W_oo_app]="Impossibile installare l'app ONLYOFFICE dallo store - installala più tardi in App"
+  [L_dbmaint]="Manutenzione del database"
+  [L_upgrades]="Aggiornamenti di sicurezza automatici"
+  [E_sha]="Checksum SHA256 errato per %s"
+  [L_oo_wait]="In attesa dell'avvio di OnlyOffice (il primo avvio richiede qualche minuto)"
+  [L_oo_check]="Verifica della connessione Nextcloud - OnlyOffice"
+  [L_finish]="Salvataggio delle credenziali e pulizia"
+  [E_step]="Passaggio non riuscito. Ultime righe di %s:"
+  [f_log]="Log di installazione:"
+  [t_nc_lang]="Lingua di Nextcloud"
+  [q_nc_lang]="Lingua predefinita dell'interfaccia di Nextcloud\n(ogni utente può cambiarla nelle impostazioni personali):"
+  [nc_lang_other]="Altra (inserisci un codice lingua)"
+  [q_nc_lang_code]="Codice lingua di Nextcloud (es. nl, pt_BR, zh_CN):"
+  [sum_lang]="Lingua di Nextcloud: %s"
+  [e_lang]="Codice lingua non valido: %s"
+)
+
+: "${UI_LANG:=}"
+
+t() { # t key [args...] -> translated, formatted text
+  local key=$1; shift
+  local -n _dict="I18N_${UI_LANG:-en}"
+  local fmt=${_dict[$key]:-${I18N_en[$key]:-$key}}
+  # shellcheck disable=SC2059
+  printf -- "$fmt" "$@"
+}
+
+detect_language() {
+  case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in
+    ru*) echo ru ;; uk*) echo uk ;; de*) echo de ;; pl*) echo pl ;;
+    fr*) echo fr ;; es*) echo es ;; it*) echo it ;; *) echo en ;;
+  esac
+}
+
+choose_language() {
+  local def=${UI_LANG:-$DETECTED_LANG}
+  UI_LANG=$def
+  UI_LANG=$(whiptail --backtitle "$APP LXC" --title "Language / Мова / Язык / Sprache / Język / Langue / Idioma / Lingua" \
+    --ok-button "OK" --cancel-button "Cancel" --default-item "$def" \
+    --menu "Choose the installer language:" 18 70 8 \
+    en "English" \
+    uk "Українська" \
+    ru "Русский" \
+    de "Deutsch" \
+    pl "Polski" \
+    fr "Français" \
+    es "Español" \
+    it "Italiano" \
+    3>&1 1>&2 2>&3) || cancel
+}
+
+# whiptail needs a UTF-8 locale for non-latin languages
+DETECTED_LANG=$(detect_language)
+export LC_ALL=C.UTF-8 LANG=C.UTF-8
+
+header() {
+  clear 2>/dev/null || true
+  # Nextcloud-blue -> cyan gradient (256 colours)
+  local colors=(27 33 39 45 51 87) line n=0
+  local banner=(
+    '███╗   ██╗███████╗██╗  ██╗████████╗ ██████╗██╗      ██████╗ ██╗   ██╗██████╗ '
+    '████╗  ██║██╔════╝╚██╗██╔╝╚══██╔══╝██╔════╝██║     ██╔═══██╗██║   ██║██╔══██╗'
+    '██╔██╗ ██║█████╗   ╚███╔╝    ██║   ██║     ██║     ██║   ██║██║   ██║██║  ██║'
+    '██║╚██╗██║██╔══╝   ██╔██╗    ██║   ██║     ██║     ██║   ██║██║   ██║██║  ██║'
+    '██║ ╚████║███████╗██╔╝ ██╗   ██║   ╚██████╗███████╗╚██████╔╝╚██████╔╝██████╔╝'
+    '╚═╝  ╚═══╝╚══════╝╚═╝  ╚═╝   ╚═╝    ╚═════╝╚══════╝ ╚═════╝  ╚═════╝ ╚═════╝ '
+  )
+  echo
+  for line in "${banner[@]}"; do
+    printf '  \e[1;38;5;%sm%s\e[0m\n' "${colors[n]}" "$line"
+    n=$((n + 1))
+  done
+
+  local w=76 dim=$'\e[2m' acc=$'\e[1;38;5;45m' mag=$'\e[1;38;5;213m' rst=$'\e[0m'
+  local bar; bar=$(printf '─%.0s' $(seq 1 "$w"))
+  # row "left plain" "left coloured" ["right plain" "right coloured"]
+  row() {
+    local LC_ALL=C.UTF-8 right=${3:-}
+    local pad=$((w - 2 - ${#1} - ${#right}))
+    (( pad < 1 )) && pad=1
+    printf '  %s│%s %s%*s%s %s│%s\n' "$dim" "$rst" "$2" "$pad" '' "${4:-}" "$dim" "$rst"
+  }
+  echo
+  printf '  %s╭%s╮%s\n' "$dim" "$bar" "$rst"
+  local sub; sub=$(t h_sub)
+  row "$sub" "${BD}${sub}${CL}" \
+      "v${SCRIPT_VERSION}" "${acc}v${SCRIPT_VERSION}${rst}"
+  row "Ubuntu 26.04 · Apache · PHP · PostgreSQL · Redis · Imaginary · OnlyOffice" \
+      "${dim}Ubuntu 26.04 · Apache · PHP · PostgreSQL · Redis · Imaginary · OnlyOffice${rst}"
+  row "" ""
+  row "▸ powered by ${AUTHOR}" "${mag}▸${rst} ${dim}powered by${rst} ${mag}${AUTHOR}${rst}" \
+      "${REPO_URL#https://}" "${dim}${REPO_URL#https://}${rst}"
+  printf '  %s╰%s╯%s\n\n' "$dim" "$bar" "$rst"
+}
+
+gen_pass() { # no pipes: avoids SIGPIPE failures under 'set -o pipefail'
+  local p
+  p=$(LC_ALL=C tr -dc 'A-Za-z0-9' < <(head -c 1024 /dev/urandom))
+  printf '%s' "${p:0:${1:-24}}"
+}
+
+cancel() { kill -INT $$; }
+
+ask() { # ask "Title" "Question" "default" -> stdout ; Cancel/Esc aborts
+  whiptail --backtitle "$APP LXC" --title "$1" --ok-button "$(t b_ok)" --cancel-button "$(t b_cancel)" \
+    --inputbox "$2" 11 76 "$3" 3>&1 1>&2 2>&3 || cancel
+}
+
+yesno() { # Yes -> 0, No -> 1, Esc -> abort
+  local rc=0
+  whiptail --backtitle "$APP LXC" --title "$1" --yes-button "$(t b_yes)" --no-button "$(t b_no)" \
+    --yesno "$2" 12 76 || rc=$?
+  [[ $rc -eq 255 ]] && cancel
+  return "$rc"
+}
+
+menu() { # menu "Title" "Text" "default" tag desc ... -> stdout ; Cancel/Esc aborts
+  local title=$1 text=$2 def=$3; shift 3
+  whiptail --backtitle "$APP LXC" --title "$title" --default-item "$def" \
+    --ok-button "$(t b_ok)" --cancel-button "$(t b_cancel)" \
+    --menu "$text" 20 78 10 "$@" 3>&1 1>&2 2>&3 || cancel
+}
+
+pick_storage() { # pick_storage <content> <title> <default> -> stdout
+  local content=$1 title=$2 def=$3 items=() s t a
+  while read -r s t a; do
+    items+=("$s" "$(t storage_free "$t" "$((a / 1024 / 1024))")")
+  done < <(pvesm status -content "$content" 2>/dev/null | awk 'NR>1 && $3=="active" {print $1, $2, $6}')
+  [[ ${#items[@]} -gt 0 ]] || { msg_error "$(t e_no_storage "$content")"; exit 1; }
+  [[ -n $def ]] || def=${items[0]}
+  menu "$title" "$(t select_storage)" "$def" "${items[@]}"
+}
+
+# ---------- preflight ---------------------------------------------------------
+preflight() {
+  [[ $EUID -eq 0 ]] || { msg_error "$(t e_root)"; exit 1; }
+  command -v pveversion >/dev/null || { msg_error "$(t e_notpve)"; exit 1; }
+  command -v pct >/dev/null || { msg_error "$(t e_nopct)"; exit 1; }
+  command -v whiptail >/dev/null || apt-get install -y whiptail >/dev/null
+}
+
+# ---------- settings ----------------------------------------------------------
+collect_settings() {
+  [[ -n $CTID ]] || CTID=$(pvesh get /cluster/nextid)
+  [[ -n $CT_STORAGE ]] || CT_STORAGE=$(pvesm status -content rootdir 2>/dev/null | awk 'NR>1 && $3=="active" && !f {print $1; f=1}')
+  [[ -n $DATA_STORAGE ]] || DATA_STORAGE=$CT_STORAGE
+
+  local mode
+  mode=$(menu "$(t mode_title)" "$(t mode_text)" default \
+    default "$(t mode_default "$CTID" "$CT_CORES" "$CT_RAM" "$CT_STORAGE")" \
+    custom  "$(t mode_custom)")
+
+  if [[ $mode == custom ]]; then
+    # --- container ---
+    CTID=$(ask "$(t t_container)" "$(t q_ctid)" "$CTID")
+    CT_HOSTNAME=$(ask "$(t t_container)" "$(t q_hostname)" "$CT_HOSTNAME")
+    CT_CORES=$(ask "$(t t_container)" "$(t q_cores)" "$CT_CORES")
+    CT_RAM=$(ask "$(t t_container)" "$(t q_ram)" "$CT_RAM")
+    CT_SWAP=$(ask "$(t t_container)" "$(t q_swap)" "$CT_SWAP")
+    CT_STORAGE=$(pick_storage rootdir "$(t t_sys_storage)" "$CT_STORAGE")
+    CT_DISK=$(ask "$(t t_container)" "$(t q_disk)" "$CT_DISK")
+    DATA_STORAGE=$(pick_storage rootdir "$(t t_data_storage)" "$DATA_STORAGE")
+    DATA_SIZE=$(ask "$(t t_data)" "$(t q_data_size)" "$DATA_SIZE")
+    DATA_PATH=$(ask "$(t t_data)" "$(t q_data_path)" "$DATA_PATH")
+    CT_TAGS=$(ask "$(t t_container)" "$(t q_tags)" "$CT_TAGS")
+    # --- network ---
+    CT_BRIDGE=$(ask "$(t t_network)" "$(t q_bridge)" "$CT_BRIDGE")
+    CT_IP=$(ask "$(t t_network)" "$(t q_ip)" "$CT_IP")
+    if [[ $CT_IP != dhcp ]]; then
+      CT_GW=$(ask "$(t t_network)" "$(t q_gw)" "$CT_GW")
+      CT_DNS=$(ask "$(t t_network)" "$(t q_dns)" "$CT_DNS")
+    fi
+    # --- nextcloud details ---
+    NC_VERSION=$(ask "Nextcloud" "$(t q_version)" "$NC_VERSION")
+    NC_ADMIN_PASS=$(ask "Nextcloud" "$(t q_admin_pass)" "$NC_ADMIN_PASS")
+    NC_PHONE_REGION=$(ask "Nextcloud" "$(t q_phone)" "$NC_PHONE_REGION")
+    NC_UPLOAD_MAX=$(ask "Nextcloud" "$(t q_upload)" "$NC_UPLOAD_MAX")
+    if yesno "$(t t_video)" "$(t q_ffmpeg)"; then INSTALL_FFMPEG=yes; else INSTALL_FFMPEG=no; fi
+  fi
+
+  # --- always asked ---
+  NC_DOMAIN=$(ask "Nextcloud" "$(t q_domain)" "$NC_DOMAIN")
+  NC_PROXY_IP=$(ask "Nextcloud" "$(t q_proxy)" "$NC_PROXY_IP")
+  NC_ADMIN_USER=$(ask "Nextcloud" "$(t q_admin_user)" "$NC_ADMIN_USER")
+
+  local def_lang=${NC_LANGUAGE:-$UI_LANG}
+  case $def_lang in en|uk|ru|de|pl|fr|es|it) ;; *) def_lang=other ;; esac
+  local pick
+  pick=$(menu "$(t t_nc_lang)" "$(t q_nc_lang)" "$def_lang" \
+    en "English" \
+    uk "Українська" \
+    ru "Русский" \
+    de "Deutsch" \
+    pl "Polski" \
+    fr "Français" \
+    es "Español" \
+    it "Italiano" \
+    other "$(t nc_lang_other)")
+  if [[ $pick == other ]]; then
+    NC_LANGUAGE=$(ask "$(t t_nc_lang)" "$(t q_nc_lang_code)" "${NC_LANGUAGE}")
+  else
+    NC_LANGUAGE=$pick
+  fi
+
+  local def_im=$IMAGINARY_MODE
+  if [[ -z $def_im ]]; then
+    if [[ $INSTALL_IMAGINARY == yes ]]; then def_im=local; else def_im=none; fi
+  fi
+  IMAGINARY_MODE=$(menu "$(t t_imaginary_menu)" "$(t im_text)" "$def_im" \
+    local    "$(t im_local)" \
+    external "$(t im_external)" \
+    none     "$(t im_none)")
+  if [[ $IMAGINARY_MODE == external ]]; then
+    IMAGINARY_URL=$(ask "Imaginary" "$(t q_im_url)" "$IMAGINARY_URL")
+  fi
+
+  if yesno "OnlyOffice" "$(t q_oo)"; then
+    INSTALL_ONLYOFFICE=yes
+    OO_DOMAIN=$(ask "OnlyOffice" "$(t q_oo_domain "$OO_PORT")" "$OO_DOMAIN")
+    if [[ $mode == custom ]]; then
+      OO_IMAGE=$(ask "OnlyOffice" "$(t q_oo_image)" "$OO_IMAGE")
+      OO_PORT=$(ask "OnlyOffice" "$(t q_oo_port)" "$OO_PORT")
+    fi
+  else
+    INSTALL_ONLYOFFICE=no
+  fi
+
+  # --- confirm ---
+  local none summary oo_val
+  none=$(t none)
+  oo_val=$INSTALL_ONLYOFFICE${OO_DOMAIN:+ (${OO_DOMAIN})}
+  summary="$(t sum_ct "$CTID" "$CT_HOSTNAME" "$CT_CORES" "$CT_RAM")
+$(t sum_disks "$CT_STORAGE" "$CT_DISK" "$DATA_STORAGE" "$DATA_SIZE" "$DATA_PATH")
+$(t sum_net "$CT_BRIDGE" "${CT_IP}${CT_GW:+ gw ${CT_GW}}")
+
+$(t sum_nc "$NC_VERSION" "${NC_DOMAIN:-$none}" "${NC_PROXY_IP:-$none}")
+$(t sum_admin "$NC_ADMIN_USER")
+$(t sum_lang "$NC_LANGUAGE")
+$(t sum_im "${IMAGINARY_MODE}${IMAGINARY_URL:+ (${IMAGINARY_URL})}" "$INSTALL_FFMPEG")
+$(t sum_oo "$oo_val")
+$(t sum_auto)
+
+$(t sum_q)"
+  whiptail --backtitle "$APP LXC" --title "$(t t_summary)" \
+    --yes-button "$(t b_yes)" --no-button "$(t b_no)" --yesno "$summary" 21 80 || cancel
+}
+
+validate() {
+  [[ $CTID =~ ^[0-9]+$ ]] || { msg_error "$(t e_ctid "$CTID")"; exit 1; }
+  local n
+  for n in CT_CORES CT_RAM CT_SWAP CT_DISK DATA_SIZE; do
+    [[ ${!n} =~ ^[0-9]+$ ]] || { msg_error "$(t e_num "$n" "${!n}")"; exit 1; }
+  done
+  if pct status "$CTID" &>/dev/null || qm status "$CTID" &>/dev/null; then
+    msg_error "$(t e_inuse "$CTID")"; exit 1
+  fi
+  if [[ $CT_IP != dhcp ]]; then
+    [[ $CT_IP =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || { msg_error "$(t e_cidr)"; exit 1; }
+    [[ -n $CT_GW ]] || { msg_error "$(t e_gw)"; exit 1; }
+  fi
+  [[ $NC_VERSION == latest || $NC_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { msg_error "$(t e_version "$NC_VERSION")"; exit 1; }
+  [[ -n $NC_ADMIN_PASS ]] || NC_ADMIN_PASS=$(gen_pass 20)
+  [[ -n $NC_LANGUAGE ]] || NC_LANGUAGE=${UI_LANG:-en}
+  [[ $NC_LANGUAGE =~ ^[a-z]{2,3}(_[A-Za-z]{2,4})?$ ]] || { msg_error "$(t e_lang "$NC_LANGUAGE")"; exit 1; }
+  if [[ -z $IMAGINARY_MODE ]]; then
+    if [[ $INSTALL_IMAGINARY == yes ]]; then IMAGINARY_MODE=local; else IMAGINARY_MODE=none; fi
+  fi
+  case $IMAGINARY_MODE in
+    local) IMAGINARY_URL="http://127.0.0.1:9000" ;;
+    none)  IMAGINARY_URL="" ;;
+    external)
+      IMAGINARY_URL=${IMAGINARY_URL%/}
+      [[ $IMAGINARY_URL =~ ^https?://[^/[:space:]]+$ ]] \
+        || { msg_error "$(t e_im_url "$IMAGINARY_URL")"; exit 1; } ;;
+    *) msg_error "$(t e_im_mode)"; exit 1 ;;
+  esac
+  [[ $INSTALL_ONLYOFFICE == yes ]] || INSTALL_ONLYOFFICE=no
+  if [[ $INSTALL_ONLYOFFICE == yes ]]; then
+    OO_DOMAIN=${OO_DOMAIN#http://}; OO_DOMAIN=${OO_DOMAIN#https://}; OO_DOMAIN=${OO_DOMAIN%%/*}
+    [[ -z $OO_DOMAIN || $OO_DOMAIN =~ ^[A-Za-z0-9.-]+$ ]] || { msg_error "$(t e_oo_domain "$OO_DOMAIN")"; exit 1; }
+    [[ $OO_PORT =~ ^[0-9]+$ && $OO_PORT -ge 1 && $OO_PORT -le 65535 && $OO_PORT -ne 80 && $OO_PORT -ne 9000 ]] \
+      || { msg_error "$(t e_oo_port "$OO_PORT")"; exit 1; }
+    [[ -n $OO_JWT_SECRET ]] || OO_JWT_SECRET=$(gen_pass 32)
+    if (( CT_RAM < 6144 )); then
+      msg_warn "$(t w_oo_ram "$CT_RAM" 6144)"
+      CT_RAM=6144
+    fi
+    if (( CT_DISK < 24 )); then
+      msg_warn "$(t w_oo_disk "$CT_DISK" 24)"
+      CT_DISK=24
+    fi
+  fi
+
+  # tags: lowercase, ',' or ' ' -> ';', only [a-z0-9_+.-], add imaginary if used
+  CT_TAGS=$(tr '[:upper:], ' '[:lower:];;' <<<"$CT_TAGS" | tr -cd 'a-z0-9_+.;-' | tr -s ';')
+  CT_TAGS=${CT_TAGS#;}; CT_TAGS=${CT_TAGS%;}
+  if [[ $IMAGINARY_MODE != none && ";$CT_TAGS;" != *";imaginary;"* ]]; then
+    CT_TAGS+="${CT_TAGS:+;}imaginary"
+  fi
+  if [[ $INSTALL_ONLYOFFICE == yes && ";$CT_TAGS;" != *";onlyoffice;"* ]]; then
+    CT_TAGS+="${CT_TAGS:+;}onlyoffice"
+  fi
+  [[ -n $CT_TAGS ]] || CT_TAGS=nextcloud
+}
+
+# ---------- template ----------------------------------------------------------
+get_template() {
+  msg_info "$(t i_tpl_update)"
+  pveam update >/dev/null || true
+  TEMPLATE_STORAGE=$(pvesm status -content vztmpl | awk 'NR>1 && $3=="active" && !f {print $1; f=1}')
+  [[ -n $TEMPLATE_STORAGE ]] || { msg_error "$(t e_tpl_storage)"; exit 1; }
+  TEMPLATE=$(pveam available --section system | awk '/ubuntu-26\.04-standard_.*_amd64/ {print $2}' | sort -V | tail -1)
+  [[ -n $TEMPLATE ]] || { msg_error "$(t e_tpl_notfound)"; exit 1; }
+  if ! pveam list "$TEMPLATE_STORAGE" | grep -q "$TEMPLATE"; then
+    msg_info "$(t i_tpl_download "$TEMPLATE")"
+    pveam download "$TEMPLATE_STORAGE" "$TEMPLATE" >/dev/null
+  fi
+  msg_ok "$(t ok_tpl "$TEMPLATE")"
+}
+
+# ---------- container ---------------------------------------------------------
+create_ct() {
+  local net="name=eth0,bridge=${CT_BRIDGE}"
+  if [[ $CT_IP == dhcp ]]; then net+=",ip=dhcp"; else net+=",ip=${CT_IP},gw=${CT_GW}"; fi
+
+  local features="nesting=1"
+  [[ $IMAGINARY_MODE == local || $INSTALL_ONLYOFFICE == yes ]] && features+=",keyctl=1"
+
+  local args=(
+    --hostname "$CT_HOSTNAME" --ostype ubuntu --unprivileged 1 --features "$features"
+    --cores "$CT_CORES" --memory "$CT_RAM" --swap "$CT_SWAP"
+    --rootfs "${CT_STORAGE}:${CT_DISK}"
+    --mp0 "${DATA_STORAGE}:${DATA_SIZE},mp=${DATA_PATH},backup=1"
+    --net0 "$net" --timezone "$CT_TZ" --onboot 1 --tags "$CT_TAGS"
+  )
+  [[ -n $CT_DNS ]] && args+=(--nameserver "$CT_DNS")
+
+  msg_info "$(t i_create "$CTID")"
+  pct create "$CTID" "${TEMPLATE_STORAGE}:vztmpl/${TEMPLATE}" "${args[@]}" >/dev/null
+  msg_ok "$(t ok_created "$CTID")"
+
+  msg_info "$(t i_start "$CTID")"
+  pct start "$CTID"
+  for _ in {1..30}; do
+    if pct exec "$CTID" -- getent hosts archive.ubuntu.com &>/dev/null; then
+      msg_ok "$(t ok_net)"; return
+    fi
+    sleep 2
+  done
+  msg_error "$(t e_net)"; exit 1
+}
+
+# ---------- installer (runs inside the container) -----------------------------
+write_installer() {
+  cat >"$1" <<'INSTALL'
+#!/usr/bin/env bash
+# shellcheck disable=SC2154  # variables come from nc-install.env
+set -Eeuo pipefail
+# shellcheck disable=SC1091
+source /root/nc-install.env
+export DEBIAN_FRONTEND=noninteractive
+LOGF=/var/log/nextcloud-install.log
+: >"$LOGF"
+chmod 600 "$LOGF"   # occ output contains secrets (e.g. the OnlyOffice JWT)
+
+# shellcheck disable=SC2059
+tr_()  { local f=$1; shift; printf -- "$f" "$@"; }
+warn() { printf '   \e[33m!\e[m %s\n' "$*"; }
+occ()  { sudo -u www-data php /var/www/nextcloud/occ "$@"; }
+APT=(apt-get -y -o Dpkg::Progress-Fancy=0 -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-confold)
+
+# run_step "label" function|command...  -> spinner, timer and the current log line; exits on failure
+# run_soft "label" function|command...  -> same, but only returns the exit code
+_spin() {
+  local label=$1 pid=$2 start=$SECONDS frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' i=0 last cols
+  cols=$(tput cols 2>/dev/null || echo 100)
+  while kill -0 "$pid" 2>/dev/null; do
+    last=$(tail -n 1 "$LOGF" 2>/dev/null | tr -d '\r\t' | sed 's/\x1b\[[0-9;]*m//g')
+    local head; head=$(printf '%s %s %3ds' "${frames:i%10:1}" "$label" $((SECONDS - start)))
+    local room=$(( cols - ${#head} - 8 ))
+    (( room < 0 )) && room=0
+    printf '\r\e[K   \e[36m%s\e[m \e[2m%s\e[m' "$head" "${last:0:room}"
+    i=$((i + 1)); sleep 0.2
+  done
+}
+_run() {
+  local soft=$1 label=$2; shift 2
+  local start=$SECONDS rc=0
+  echo "===== $label =====" >>"$LOGF"
+  "$@" >>"$LOGF" 2>&1 &
+  local pid=$!
+  _spin "$label" "$pid"
+  wait "$pid" || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    printf '\r\e[K   \e[32m✔\e[m %s \e[2m(%ds)\e[m\n' "$label" $((SECONDS - start))
+  elif [[ $soft == 1 ]]; then
+    printf '\r\e[K   \e[33m!\e[m %s \e[2m(%ds)\e[m\n' "$label" $((SECONDS - start))
+  else
+    printf '\r\e[K   \e[31m✖\e[m %s\n' "$label"
+    printf '%s\n' "$(tr_ "$T_E_step" "$LOGF")"
+    tail -n 25 "$LOGF" | sed 's/^/     /'
+    exit "$rc"
+  fi
+  return "$rc"
+}
+run_step() { _run 0 "$@"; }
+run_soft() { _run 1 "$@"; }
+
+# ---------------------------------------------------------------- steps
+step_locale() {
+  apt-get update
+  "${APT[@]}" install locales
+  locale-gen en_US.UTF-8
+  update-locale LANG=en_US.UTF-8
+}
+step_upgrade() { "${APT[@]}" full-upgrade; }
+step_packages() {
+  # postgresql-common first: its pg_lsclusters is needed by postgresql's debconf script
+  "${APT[@]}" install postgresql-common
+  "${APT[@]}" install \
+    apache2 libapache2-mod-php \
+    php php-cli php-pgsql php-gd php-curl php-mbstring php-intl php-gmp php-bcmath \
+    php-xml php-zip php-imagick php-redis php-apcu php-bz2 \
+    postgresql redis-server \
+    unzip curl sudo cron ca-certificates unattended-upgrades
+  local extra
+  extra=$(apt-cache search --names-only '^libmagickcore-.*-extra$' | awk 'NR==1 {print $1}')
+  if [[ -n $extra ]]; then "${APT[@]}" install "$extra"; fi
+  if [[ $INSTALL_FFMPEG == yes ]]; then "${APT[@]}" install ffmpeg; fi
+}
+step_php() {
+  cat >"/etc/php/$PHPV/mods-available/nextcloud.ini" <<EOF
+memory_limit = 1G
+upload_max_filesize = ${NC_UPLOAD_MAX}
+post_max_size = ${NC_UPLOAD_MAX}
+max_execution_time = 3600
+max_input_time = 3600
+output_buffering = 0
+date.timezone = ${CT_TZ_NAME}
+; PCRE JIT cannot allocate executable memory in an unprivileged LXC (AppArmor)
+pcre.jit = 0
+opcache.enable = 1
+opcache.interned_strings_buffer = 32
+opcache.memory_consumption = 256
+opcache.max_accelerated_files = 20000
+opcache.revalidate_freq = 60
+apc.enable_cli = 1
+EOF
+  phpenmod -v "$PHPV" nextcloud
+}
+step_db() {
+  sudo -u postgres psql -qv ON_ERROR_STOP=1 -c "CREATE USER nextcloud WITH PASSWORD '${DB_PASS}';"
+  sudo -u postgres createdb -O nextcloud -T template0 -E UTF8 nextcloud
+}
+step_download() {
+  local zip expected actual
+  if [[ $NC_VERSION == latest ]]; then zip=latest.zip; else zip="nextcloud-${NC_VERSION}.zip"; fi
+  cd /tmp
+  curl -fSL --progress-bar -o "$zip" "https://download.nextcloud.com/server/releases/${zip}" 2>&1 | tr '\r' '\n'
+  curl -fsSLO "https://download.nextcloud.com/server/releases/${zip}.sha256"
+  # compare only the hash: the .sha256 file may name a different file (e.g. for latest.zip)
+  expected=$(awk 'NR==1 {print $1}' "${zip}.sha256")
+  actual=$(sha256sum "$zip" | awk '{print $1}')
+  if [[ -z $expected || $expected != "$actual" ]]; then
+    echo "$(tr_ "$T_E_sha" "$zip") (expected '$expected', got '$actual')"
+    return 1
+  fi
+  echo "unzip $zip"
+  unzip -q "$zip" -d /var/www/
+  rm -f "$zip" "${zip}.sha256"
+  mkdir -p "$DATA_PATH"
+  chown -R www-data:www-data /var/www/nextcloud "$DATA_PATH"
+  chmod 750 "$DATA_PATH"
+}
+step_apache() {
+  cat >/etc/apache2/sites-available/nextcloud.conf <<EOF
+<VirtualHost *:80>
+  ServerName ${NC_DOMAIN:-localhost}
+  DocumentRoot /var/www/nextcloud
+  <Directory /var/www/nextcloud/>
+    Require all granted
+    AllowOverride All
+    Options FollowSymLinks MultiViews
+    <IfModule mod_dav.c>
+      Dav off
+    </IfModule>
+  </Directory>
+</VirtualHost>
+EOF
+  a2dissite -q 000-default
+  a2ensite -q nextcloud
+  a2enmod -q rewrite headers env dir mime remoteip setenvif
+  systemctl restart apache2
+}
+step_ncinstall() {
+  occ maintenance:install -n \
+    --database pgsql --database-host localhost --database-name nextcloud \
+    --database-user nextcloud --database-pass "$DB_PASS" \
+    --admin-user "$NC_ADMIN_USER" --admin-pass "$NC_ADMIN_PASS" \
+    --data-dir "$DATA_PATH"
+}
+step_config() {
+  occ config:system:set trusted_domains 0 --value=localhost
+  occ config:system:set trusted_domains 1 --value="$CT_IPADDR"
+  if [[ -n $NC_DOMAIN ]]; then
+    occ config:system:set trusted_domains 2 --value="$NC_DOMAIN"
+    occ config:system:set overwrite.cli.url --value="https://${NC_DOMAIN}"
+  fi
+  if [[ -n $NC_PROXY_IP ]]; then
+    occ config:system:set trusted_proxies 0 --value="$NC_PROXY_IP"
+    occ config:system:set overwriteprotocol --value=https
+  fi
+  occ config:system:set memcache.local --value='\OC\Memcache\APCu'
+  occ config:system:set memcache.distributed --value='\OC\Memcache\Redis'
+  occ config:system:set memcache.locking --value='\OC\Memcache\Redis'
+  occ config:system:set redis host --value=localhost
+  occ config:system:set redis port --value=6379 --type=integer
+  occ config:system:set maintenance_window_start --value=1 --type=integer
+  # Snowflake IDs (Nextcloud 33+): unique server id 0..1023, derived from the container ID
+  occ config:system:set serverid --value=$(( SERVER_ID % 1024 )) --type=integer
+  if [[ -n $NC_PHONE_REGION ]]; then occ config:system:set default_phone_region --value="$NC_PHONE_REGION"; fi
+  # interface language and date/number formats (users can override both in personal settings)
+  local locale
+  case $NC_LANGUAGE in
+    en) locale=en_GB ;; uk) locale=uk_UA ;; ru) locale=ru_RU ;; de) locale=de_DE ;;
+    pl) locale=pl_PL ;; fr) locale=fr_FR ;; es) locale=es_ES ;; it) locale=it_IT ;;
+    *_*) locale=$NC_LANGUAGE ;; *) locale="" ;;
+  esac
+  occ config:system:set default_language --value="$NC_LANGUAGE"
+  if [[ -n $locale ]]; then occ config:system:set default_locale --value="$locale"; fi
+}
+step_cron() {
+  occ background:cron
+  echo "*/5 * * * * php -f /var/www/nextcloud/cron.php" | crontab -u www-data -
+}
+step_docker() {
+  "${APT[@]}" install docker.io
+  systemctl enable --now docker
+}
+step_imaginary_local() {
+  docker pull nextcloud/aio-imaginary:latest
+  docker run -d --name imaginary --restart always -p 127.0.0.1:9000:9000 --cap-add=SYS_NICE \
+    nextcloud/aio-imaginary:latest -concurrency 50 -enable-url-source -return-size
+}
+step_imaginary_cfg() {
+  occ config:system:set preview_imaginary_url --value="$IMAGINARY_URL"
+  local i=0 p
+  for p in Imaginary ImaginaryPDF TXT MarkDown MP3 OpenDocument Krita Movie MP4 MKV; do
+    occ config:system:set enabledPreviewProviders "$i" --value="OC\\Preview\\$p"
+    i=$((i + 1))
+  done
+}
+wait_imaginary() {
+  for _ in $(seq 1 15); do
+    if curl -fsS -m 3 "${IMAGINARY_URL}/health"; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+step_oo_start() {
+  docker pull "$OO_IMAGE"
+  mkdir -p /opt/onlyoffice/{data,logs,lib,db}
+  docker run -d --name onlyoffice --restart always \
+    -p "${OO_PORT}:80" \
+    -e JWT_ENABLED=true -e JWT_SECRET="$OO_JWT_SECRET" -e JWT_HEADER=Authorization \
+    -e ALLOW_PRIVATE_IP_ADDRESS=true \
+    -v /opt/onlyoffice/data:/var/www/onlyoffice/Data \
+    -v /opt/onlyoffice/logs:/var/log/onlyoffice \
+    -v /opt/onlyoffice/lib:/var/lib/onlyoffice \
+    -v /opt/onlyoffice/db:/var/lib/postgresql \
+    "$OO_IMAGE"
+}
+wait_onlyoffice() {
+  for _ in $(seq 1 150); do  # up to ~10 minutes (first start builds fonts/caches)
+    if [[ $(curl -fsS -m 3 "http://127.0.0.1:${OO_PORT}/healthcheck" 2>/dev/null) == true ]]; then
+      # cache dir for the 'sharp' image library (otherwise EACCES in docservice log)
+      docker exec onlyoffice bash -c 'mkdir -p /var/www/onlyoffice/documentserver/.cache && chown -R ds:ds /var/www/onlyoffice/documentserver/.cache' || true
+      return 0
+    fi
+    echo "healthcheck: waiting..."
+    sleep 4
+  done
+  return 1
+}
+step_oo_app() {
+  occ app:install onlyoffice || occ app:enable onlyoffice
+  occ config:app:set onlyoffice DocumentServerUrl         --value="$OO_PUBLIC_URL"
+  occ config:app:set onlyoffice DocumentServerInternalUrl --value="http://127.0.0.1:${OO_PORT}/"
+  occ config:app:set onlyoffice StorageUrl                --value="http://${CT_IPADDR}/"
+  occ config:app:set onlyoffice jwt_secret                --value="$OO_JWT_SECRET"
+  occ config:app:set onlyoffice jwt_header                --value=Authorization
+}
+wait_oo_connected() {
+  # the healthcheck can say 'true' before all services are ready: retry the app check
+  for _ in $(seq 1 40); do   # up to ~10 minutes
+    if occ onlyoffice:documentserver --check; then return 0; fi
+    sleep 15
+  done
+  return 1
+}
+# fallback: keep retrying in the background (every 2 min) until the check passes, then remove itself
+oo_retry_job() {
+  cat >/usr/local/bin/nc-onlyoffice-check <<'EOF'
+#!/bin/sh
+if sudo -u www-data php /var/www/nextcloud/occ onlyoffice:documentserver --check >/dev/null 2>&1; then
+  rm -f /etc/cron.d/nc-onlyoffice-check /usr/local/bin/nc-onlyoffice-check
+fi
+EOF
+  chmod 755 /usr/local/bin/nc-onlyoffice-check
+  echo "*/2 * * * * root /usr/local/bin/nc-onlyoffice-check" >/etc/cron.d/nc-onlyoffice-check
+}
+step_dbmaint() {
+  # fresh install: only indices; 'maintenance:repair --include-expensive' is meant for upgrades and
+  # just fills the log with harmless "Preview migration skipped" / "updater backup" warnings here
+  occ db:add-missing-indices
+}
+step_upgrades() { dpkg-reconfigure -f noninteractive unattended-upgrades; }
+step_finish() {
+  cat >/root/nextcloud-credentials.txt <<EOF
+Nextcloud admin user: ${NC_ADMIN_USER}
+Nextcloud admin pass: ${NC_ADMIN_PASS}
+PostgreSQL db/user:   nextcloud / nextcloud
+PostgreSQL password:  ${DB_PASS}
+Data directory:       ${DATA_PATH}
+EOF
+  if [[ $INSTALL_ONLYOFFICE == yes ]]; then
+    cat >>/root/nextcloud-credentials.txt <<EOF
+OnlyOffice URL:       ${OO_PUBLIC_URL}
+OnlyOffice JWT:       ${OO_JWT_SECRET}
+EOF
+  fi
+  chmod 600 /root/nextcloud-credentials.txt
+  "${APT[@]}" autoremove
+  apt-get -y clean
+}
+
+# ---------------------------------------------------------------- run
+CT_IPADDR=$(hostname -I | awk '{print $1}')
+if [[ -n $OO_DOMAIN ]]; then OO_PUBLIC_URL="https://${OO_DOMAIN}/"; else OO_PUBLIC_URL="http://${CT_IPADDR}:${OO_PORT}/"; fi
+
+run_step "$T_L_locale"   step_locale
+run_step "$T_L_upgrade"  step_upgrade
+run_step "$T_L_pkgs"     step_packages
+PHPV=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
+run_step "$(tr_ "$T_L_php" "$PHPV")"       step_php
+run_step "$T_L_db"                         step_db
+run_step "$(tr_ "$T_L_dl" "$NC_VERSION")"  step_download
+run_step "$T_L_apache"   step_apache
+run_step "$T_L_ncinst"   step_ncinstall
+run_step "$T_L_cfg"      step_config
+run_step "$T_L_cron"     step_cron
+
+if [[ $IMAGINARY_MODE == local || $INSTALL_ONLYOFFICE == yes ]]; then
+  run_step "$T_L_docker" step_docker
+fi
+if [[ $IMAGINARY_MODE == local ]]; then
+  run_step "$T_L_im_local" step_imaginary_local
+fi
+if [[ $IMAGINARY_MODE != none ]]; then
+  if ! run_soft "$(tr_ "$T_L_im" "$IMAGINARY_URL" "$IMAGINARY_MODE")" wait_imaginary; then
+    if [[ $IMAGINARY_MODE == local ]]; then warn "$T_W_im_local"; else warn "$(tr_ "$T_W_im_ext" "$IMAGINARY_URL")"; fi
+  fi
+  run_step "$T_L_cfg (Imaginary)" step_imaginary_cfg
+fi
+
+if [[ $INSTALL_ONLYOFFICE == yes ]]; then
+  run_step "$(tr_ "$T_L_oo" "$OO_IMAGE" "$OO_PORT")" step_oo_start
+  run_soft "$T_L_oo_wait" wait_onlyoffice || warn "$T_W_oo_health"
+  if run_soft "$T_L_oo_app" step_oo_app; then
+    if ! run_soft "$T_L_oo_check" wait_oo_connected; then
+      oo_retry_job
+      if [[ -n $OO_DOMAIN ]]; then warn "$(tr_ "$T_W_oo_proxy" "$OO_DOMAIN")"; else warn "$T_W_oo_wait"; fi
+    fi
+  else
+    warn "$T_W_oo_app"
+  fi
+fi
+
+run_step "$T_L_dbmaint"  step_dbmaint
+run_step "$T_L_upgrades" step_upgrades
+run_step "$T_L_finish"   step_finish
+rm -f /root/nc-install.env /root/nc-install.sh
+INSTALL
+}
+
+run_installer() {
+  local tmpdir; tmpdir=$(mktemp -d)
+  local tzname
+  if [[ $CT_TZ == host ]]; then
+    tzname=$(timedatectl show -p Timezone --value 2>/dev/null || echo UTC)
+  else
+    tzname=$CT_TZ
+  fi
+
+  write_installer "$tmpdir/nc-install.sh"
+  {
+    printf 'NC_VERSION=%q\n'        "$NC_VERSION"
+    printf 'NC_DOMAIN=%q\n'         "$NC_DOMAIN"
+    printf 'NC_PROXY_IP=%q\n'       "$NC_PROXY_IP"
+    printf 'NC_ADMIN_USER=%q\n'     "$NC_ADMIN_USER"
+    printf 'NC_ADMIN_PASS=%q\n'     "$NC_ADMIN_PASS"
+    printf 'NC_PHONE_REGION=%q\n'   "$NC_PHONE_REGION"
+    printf 'NC_UPLOAD_MAX=%q\n'     "$NC_UPLOAD_MAX"
+    printf 'NC_LANGUAGE=%q\n'       "$NC_LANGUAGE"
+    printf 'SERVER_ID=%q\n'         "$CTID"
+    printf 'DATA_PATH=%q\n'         "$DATA_PATH"
+    printf 'DB_PASS=%q\n'           "$(gen_pass 32)"
+    printf 'IMAGINARY_MODE=%q\n'    "$IMAGINARY_MODE"
+    printf 'IMAGINARY_URL=%q\n'     "$IMAGINARY_URL"
+    printf 'INSTALL_ONLYOFFICE=%q\n' "$INSTALL_ONLYOFFICE"
+    printf 'OO_IMAGE=%q\n'          "$OO_IMAGE"
+    printf 'OO_DOMAIN=%q\n'         "$OO_DOMAIN"
+    printf 'OO_PORT=%q\n'           "$OO_PORT"
+    printf 'OO_JWT_SECRET=%q\n'     "$OO_JWT_SECRET"
+    printf 'INSTALL_FFMPEG=%q\n'    "$INSTALL_FFMPEG"
+    printf 'CT_TZ_NAME=%q\n'        "$tzname"
+    local k
+    for k in L_locale L_upgrade L_pkgs L_php L_db L_dl L_apache L_ncinst L_cfg L_cron L_docker \
+             L_im_local L_im W_im_local W_im_ext L_oo W_oo_health L_oo_app L_oo_conn \
+             W_oo_proxy W_oo_wait W_oo_app L_dbmaint L_upgrades E_sha \
+             L_oo_wait L_oo_check L_finish E_step; do
+      local -n _d="I18N_${UI_LANG:-en}"
+      printf 'T_%s=%q\n' "$k" "${_d[$k]:-${I18N_en[$k]}}"
+    done
+  } >"$tmpdir/nc-install.env"
+
+  pct push "$CTID" "$tmpdir/nc-install.sh" /root/nc-install.sh --perms 700
+  pct push "$CTID" "$tmpdir/nc-install.env" /root/nc-install.env --perms 600
+  rm -rf "$tmpdir"
+
+  msg_info "$(t i_install)"
+  if ! pct exec "$CTID" -- env LANG=C.UTF-8 LC_ALL=C.UTF-8 bash /root/nc-install.sh; then
+    msg_error "$(t e_install "$CTID")"
+    printf '   %s %spct exec %s -- cat /var/log/nextcloud-install.log%s\n' "$(t f_log)" "$YW" "$CTID" "$CL" >&2
+    printf '   %s  %spct stop %s; pct destroy %s --purge%s\n' "$(t hint_destroy)" "$YW" "$CTID" "$CTID" "$CL" >&2
+    trap - ERR
+    exit 1
+  fi
+  msg_ok "$(t ok_installed)"
+}
+
+# ---------- Proxmox notes -----------------------------------------------------
+set_notes() {
+  local ip=$1 ver php pg url
+  ver=$(pct exec "$CTID" -- sudo -u www-data php /var/www/nextcloud/occ status --output=json 2>/dev/null \
+        | sed -n 's/.*"versionstring":"\([^"]*\)".*/\1/p')
+  php=$(pct exec "$CTID" -- php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || echo "?")
+  pg=$(pct exec "$CTID" -- bash -c "psql --version | awk '{print \$3}' | cut -d. -f1" 2>/dev/null || echo "?")
+  if [[ -n $NC_DOMAIN ]]; then url="https://${NC_DOMAIN}"; else url="http://${ip}"; fi
+  local badge="https://img.shields.io/badge"
+  local oo_html=""
+  if [[ $INSTALL_ONLYOFFICE == yes ]]; then
+    local oo_url="http://${ip}:${OO_PORT}"
+    [[ -n $OO_DOMAIN ]] && oo_url="https://${OO_DOMAIN}"
+    oo_html="
+  <p><a href=\"${oo_url}/welcome/\" target=\"_blank\"><img src=\"${badge}/OnlyOffice-${OO_DOMAIN:-port_${OO_PORT}}-FF6F3D?style=flat&logo=onlyoffice&logoColor=white\"/></a></p>"
+  fi
+
+  pct set "$CTID" --description "<div align=\"center\">
+  <a href=\"${url}\" target=\"_blank\"><img src=\"https://cdn.jsdelivr.net/gh/selfhst/icons/png/nextcloud.png\" width=\"110\"/></a>
+  <h2 style=\"font-size: 24px; margin: 16px 0;\">Nextcloud LXC</h2>
+  <p><a href=\"${url}\" target=\"_blank\"><img src=\"${badge}/Open-Nextcloud-0082C9?style=for-the-badge&logo=nextcloud&logoColor=white\"/></a></p>
+  <p>
+    <img src=\"${badge}/Nextcloud-${ver:-?}-0082C9?style=flat&logo=nextcloud&logoColor=white\"/>
+    <img src=\"${badge}/Ubuntu-26.04_LTS-E95420?style=flat&logo=ubuntu&logoColor=white\"/>
+    <img src=\"${badge}/PHP-${php}-777BB4?style=flat&logo=php&logoColor=white\"/>
+    <img src=\"${badge}/PostgreSQL-${pg}-4169E1?style=flat&logo=postgresql&logoColor=white\"/>
+    <img src=\"${badge}/Redis-cache-DC382D?style=flat&logo=redis&logoColor=white\"/>
+  </p>${oo_html}
+  <p>
+    <img src=\"https://cdn.simpleicons.org/github/white\" width=\"14\" style=\"vertical-align: middle;\"/> <a href=\"${REPO_URL}\" target=\"_blank\">GitHub</a> &nbsp;
+    <img src=\"https://cdn.simpleicons.org/discourse/white\" width=\"14\" style=\"vertical-align: middle;\"/> <a href=\"https://help.nextcloud.com\" target=\"_blank\">Forum</a> &nbsp;
+    <img src=\"https://cdn.simpleicons.org/readthedocs/white\" width=\"14\" style=\"vertical-align: middle;\"/> <a href=\"https://docs.nextcloud.com/server/stable/admin_manual/\" target=\"_blank\">Docs</a>
+  </p>
+  <p style=\"font-size: 13px;\">🏠 <code>${ip}</code> · 📁 <code>${DATA_PATH}</code></p>
+  <p style=\"font-size: 12px; opacity: 0.7;\">powered by <a href=\"https://github.com/${GITHUB_USER}\" target=\"_blank\">${AUTHOR}</a></p>
+</div>" >/dev/null
+}
+
+# ---------- main ----------------------------------------------------------------
+main() {
+  preflight
+  choose_language
+  header
+  collect_settings
+  validate
+  get_template
+  create_ct
+  run_installer
+
+  local ip
+  ip=$(pct exec "$CTID" -- hostname -I | awk '{print $1}')
+  set_notes "$ip"
+  msg_ok "$(t ok_notes)"
+
+  # ---- self-check ----
+  if pct exec "$CTID" -- sudo -u www-data php /var/www/nextcloud/occ status --output=json 2>/dev/null | grep -q '"maintenance":false'; then
+    msg_ok "$(t ok_occ)"
+  else
+    msg_warn "$(t w_occ)"
+  fi
+  if pct exec "$CTID" -- curl -fsS -m 5 -o /dev/null http://127.0.0.1/status.php; then
+    msg_ok "$(t ok_web)"
+  else
+    msg_warn "$(t w_web)"
+  fi
+  if [[ $IMAGINARY_MODE != none ]]; then
+    if pct exec "$CTID" -- curl -fsS -m 5 -o /dev/null "${IMAGINARY_URL}/health"; then
+      msg_ok "$(t ok_im "$IMAGINARY_URL" "$IMAGINARY_MODE")"
+    elif [[ $IMAGINARY_MODE == local ]]; then
+      msg_warn "$(t w_im_local "$CTID")"
+    else
+      msg_warn "$(t w_im_ext "$IMAGINARY_URL")"
+    fi
+  fi
+  if [[ $INSTALL_ONLYOFFICE == yes ]]; then
+    if [[ $(pct exec "$CTID" -- curl -fsS -m 5 "http://127.0.0.1:${OO_PORT}/healthcheck" 2>/dev/null) == true ]]; then
+      msg_ok "$(t ok_oo "$OO_PORT")"
+      if pct exec "$CTID" -- sudo -u www-data php /var/www/nextcloud/occ onlyoffice:documentserver --check >/dev/null 2>&1; then
+        msg_ok "$(t ok_oo_conn)"
+      else
+        msg_warn "$(t w_oo_conn)"
+      fi
+    else
+      msg_warn "$(t w_oo_health "$CTID")"
+    fi
+  fi
+
+  pad() { # pad "label" -> label padded to 18 visible chars
+    local LC_ALL=C.UTF-8 l=$1
+    printf '%s%*s' "$l" $(( 18 - ${#l} > 1 ? 18 - ${#l} : 1 )) ''
+  }
+  echo
+  printf '%s%s  %s%s\n\n' "$GN" "$BD" "$(t f_ready)" "$CL"
+  printf '  %s%shttp://%s%s\n' "$(pad "$(t f_lan)")" "$BL" "$ip" "$CL"
+  if [[ -n $NC_DOMAIN ]]; then
+    printf '  %s%shttps://%s%s  %s\n' "$(pad "$(t f_public)")" "$BL" "$NC_DOMAIN" "$CL" "$(t f_proxy_hint "$ip")"
+  fi
+  printf '  %s%s\n' "$(pad "Imaginary:")" "${IMAGINARY_MODE}${IMAGINARY_URL:+ (${IMAGINARY_URL})}"
+  if [[ $INSTALL_ONLYOFFICE == yes ]]; then
+    if [[ -n $OO_DOMAIN ]]; then
+      printf '  %s%shttps://%s%s  %s\n' "$(pad "OnlyOffice:")" "$BL" "$OO_DOMAIN" "$CL" "$(t f_oo_hint "$ip" "$OO_PORT")"
+    else
+      printf '  %s%shttp://%s:%s%s\n' "$(pad "OnlyOffice:")" "$BL" "$ip" "$OO_PORT" "$CL"
+    fi
+  fi
+  printf '  %s%s%s%s\n' "$(pad "$(t f_admin_user)")" "$BD" "$NC_ADMIN_USER" "$CL"
+  printf '  %s%s%s%s\n\n' "$(pad "$(t f_admin_pass)")" "$BD" "$NC_ADMIN_PASS" "$CL"
+  printf '  %s %s/root/nextcloud-credentials.txt%s\n' "$(t f_creds)" "$YW" "$CL"
+  printf '  %s %s/var/log/nextcloud-install.log%s\n' "$(t f_log)" "$YW" "$CL"
+  printf '  occ:  pct exec %s -- sudo -u www-data php /var/www/nextcloud/occ status\n\n' "$CTID"
+  printf '  %spowered by%s %s%s%s %s· %s%s\n\n' "$DM" "$CL" "$MG" "$AUTHOR" "$CL" "$DM" "${REPO_URL#https://}" "$CL"
+}
+
+main "$@"
