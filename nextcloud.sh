@@ -64,6 +64,7 @@ MODE="" NC_LANG_PICK=""      # wizard state
 # and web servers often rewrite or drop it, which breaks the signed requests between OnlyOffice and Nextcloud
 : "${OO_JWT_HEADER:=AuthorizationJwt}"
 : "${INSTALL_FFMPEG:=yes}"   # video thumbnails
+: "${INSTALL_LOGCLEAR:=yes}" # "Clear log" button on Administration settings -> Logging
 : "${CT_TAGS:=nextcloud;cloud;ubuntu;postgresql}"  # Proxmox tags, separated by ;
 
 # ---------- UI helpers --------------------------------------------------------
@@ -204,6 +205,7 @@ declare -A I18N_en=(
   [L_oo_wait]="Waiting for OnlyOffice to start (first start takes a few minutes)"
   [L_oo_check]="Checking the Nextcloud - OnlyOffice connection"
   [L_finish]="Saving credentials and cleaning up"
+  [L_logclear]="Installing the Clear Log app (log clear button)"
   [E_step]="Step failed. Last lines of %s:"
   [f_log]="Installation log:"
   [t_nc_lang]="Nextcloud language"
@@ -343,6 +345,7 @@ declare -A I18N_ru=(
   [L_oo_wait]="Ожидание запуска OnlyOffice (первый запуск занимает несколько минут)"
   [L_oo_check]="Проверка связи Nextcloud - OnlyOffice"
   [L_finish]="Сохранение учётных данных и очистка"
+  [L_logclear]="Установка приложения Clear Log (кнопка очистки журнала)"
   [E_step]="Шаг завершился ошибкой. Последние строки %s:"
   [f_log]="Журнал установки:"
   [t_nc_lang]="Язык Nextcloud"
@@ -482,6 +485,7 @@ declare -A I18N_uk=(
   [L_oo_wait]="Очікування запуску OnlyOffice (перший запуск триває кілька хвилин)"
   [L_oo_check]="Перевірка зв'язку Nextcloud - OnlyOffice"
   [L_finish]="Збереження облікових даних і очищення"
+  [L_logclear]="Встановлення застосунку Clear Log (кнопка очищення журналу)"
   [E_step]="Крок завершився помилкою. Останні рядки %s:"
   [f_log]="Журнал встановлення:"
   [t_nc_lang]="Мова Nextcloud"
@@ -621,6 +625,7 @@ declare -A I18N_de=(
   [L_oo_wait]="Warte auf den Start von OnlyOffice (der erste Start dauert einige Minuten)"
   [L_oo_check]="Prüfe die Verbindung Nextcloud - OnlyOffice"
   [L_finish]="Zugangsdaten speichern und aufräumen"
+  [L_logclear]="Installation der App Clear Log (Schaltfläche zum Leeren des Logs)"
   [E_step]="Schritt fehlgeschlagen. Letzte Zeilen von %s:"
   [f_log]="Installationsprotokoll:"
   [t_nc_lang]="Nextcloud-Sprache"
@@ -780,6 +785,7 @@ declare -A I18N_pl=(
   [L_oo_wait]="Oczekiwanie na start OnlyOffice (pierwsze uruchomienie trwa kilka minut)"
   [L_oo_check]="Sprawdzanie połączenia Nextcloud - OnlyOffice"
   [L_finish]="Zapisywanie danych logowania i sprzątanie"
+  [L_logclear]="Instalacja aplikacji Clear Log (przycisk czyszczenia dziennika)"
   [E_step]="Krok nie powiódł się. Ostatnie linie %s:"
   [f_log]="Dziennik instalacji:"
   [t_nc_lang]="Język Nextcloud"
@@ -939,6 +945,7 @@ declare -A I18N_fr=(
   [L_oo_wait]="Attente du démarrage d'OnlyOffice (le premier démarrage prend quelques minutes)"
   [L_oo_check]="Vérification de la connexion Nextcloud - OnlyOffice"
   [L_finish]="Enregistrement des identifiants et nettoyage"
+  [L_logclear]="Installation de l'application Clear Log (bouton de vidage du journal)"
   [E_step]="L'étape a échoué. Dernières lignes de %s :"
   [f_log]="Journal d'installation :"
   [t_nc_lang]="Langue de Nextcloud"
@@ -1098,6 +1105,7 @@ declare -A I18N_es=(
   [L_oo_wait]="Esperando a que arranque OnlyOffice (el primer arranque tarda unos minutos)"
   [L_oo_check]="Comprobando la conexión Nextcloud - OnlyOffice"
   [L_finish]="Guardando credenciales y limpiando"
+  [L_logclear]="Instalando la app Clear Log (botón para vaciar el registro)"
   [E_step]="El paso falló. Últimas líneas de %s:"
   [f_log]="Registro de instalación:"
   [t_nc_lang]="Idioma de Nextcloud"
@@ -1257,6 +1265,7 @@ declare -A I18N_it=(
   [L_oo_wait]="In attesa dell'avvio di OnlyOffice (il primo avvio richiede qualche minuto)"
   [L_oo_check]="Verifica della connessione Nextcloud - OnlyOffice"
   [L_finish]="Salvataggio delle credenziali e pulizia"
+  [L_logclear]="Installazione dell'app Clear Log (pulsante per svuotare il log)"
   [E_step]="Passaggio non riuscito. Ultime righe di %s:"
   [f_log]="Log di installazione:"
   [t_nc_lang]="Lingua di Nextcloud"
@@ -1943,6 +1952,90 @@ step_dbmaint() {
   # (otherwise "AppAPI deploy daemon is not registered" in Overview). Enable later: occ app:enable app_api
   occ app:disable app_api || true
 }
+step_logclear() {
+  # "Clear Log" app by Dmytro Chausov: a button on Administration settings -> Logging that empties nextcloud.log
+  local tmp; tmp=$(mktemp)
+  base64 -d >"$tmp" <<'LOGCLEAR'
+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
+lFJKKX2r6D9gEg2gAHgAAA==
+LOGCLEAR
+  rm -rf /var/www/nextcloud/apps/logclear
+  tar xzf "$tmp" -C /var/www/nextcloud/apps && rm -f "$tmp"
+  chown -R www-data:www-data /var/www/nextcloud/apps/logclear
+  occ app:enable logclear
+}
 step_upgrades() { dpkg-reconfigure -f noninteractive unattended-upgrades; }
 step_finish() {
   cat >/root/nextcloud-credentials.txt <<EOF
@@ -2015,6 +2108,9 @@ if [[ $INSTALL_ONLYOFFICE == yes ]]; then
 fi
 
 run_step "$T_L_dbmaint"  step_dbmaint
+if [[ $INSTALL_LOGCLEAR == yes ]]; then
+  run_soft "$T_L_logclear" step_logclear || warn "$T_L_logclear: failed"
+fi
 run_step "$T_L_upgrades" step_upgrades
 run_step "$T_L_finish"   step_finish
 rm -f /root/nc-install.env /root/nc-install.sh
@@ -2053,13 +2149,14 @@ run_installer() {
     printf 'OO_JWT_SECRET=%q\n'     "$OO_JWT_SECRET"
     printf 'OO_JWT_HEADER=%q\n'     "$OO_JWT_HEADER"
     printf 'INSTALL_FFMPEG=%q\n'    "$INSTALL_FFMPEG"
+    printf 'INSTALL_LOGCLEAR=%q\n'  "$INSTALL_LOGCLEAR"
     printf 'CT_TZ_NAME=%q\n'        "$tzname"
     printf 'TERM_COLS=%q\n'         "$(tput cols 2>/dev/null || echo 80)"
     local k
     for k in L_locale L_upgrade L_pkgs L_php L_db L_dl L_apache L_ncinst L_cfg L_cron L_docker \
              L_im_local L_im W_im_local W_im_ext L_oo W_oo_health L_oo_app L_oo_conn \
              W_oo_proxy W_oo_wait W_oo_app L_dbmaint L_upgrades E_sha \
-             L_oo_wait L_oo_check L_finish E_step; do
+             L_oo_wait L_oo_check L_finish L_logclear E_step; do
       local -n _d="I18N_${UI_LANG:-en}"
       printf 'T_%s=%q\n' "$k" "${_d[$k]:-${I18N_en[$k]}}"
     done

@@ -61,6 +61,7 @@ At the end you get the URL and admin password. They are also saved inside the co
 | Data | `/mnt/nextcloud-data` on its own volume |
 | Previews | Imaginary (local Docker on 127.0.0.1:9000, or external URL) + ffmpeg |
 | Office (optional) | OnlyOffice Document Server in Docker on `OO_PORT` (default 8080), JWT enabled |
+| Log | Clear Log app: a "Clear log" button on Administration settings → Logging |
 
 ## Pre-filling answers
 
@@ -102,6 +103,7 @@ bash nextcloud.sh
 | `OO_JWT_SECRET` | random | Shared secret between Nextcloud and OnlyOffice |
 | `OO_JWT_HEADER` | `AuthorizationJwt` | JWT header name (set on both sides). Not `Authorization`, which reverse proxies often rewrite |
 | `INSTALL_FFMPEG` | `yes` | Video thumbnails |
+| `INSTALL_LOGCLEAR` | `yes` | "Clear log" button on Administration settings → Logging (Clear Log app) |
 | `CT_TAGS` | `nextcloud;cloud;ubuntu;postgresql` | Proxmox tags (`;`-separated); `imaginary` is added automatically |
 
 ## Behind a reverse proxy (NPM / NPMplus / Traefik)
@@ -161,7 +163,8 @@ Grow the data volume online (on the host): `pct resize <CTID> mp0 +200G`
 > installer. Uploads that run to the end complete without errors.
 
 The entry also shows up as an "errors in the log" warning under
-**Administration settings → Overview**. To clear it:
+**Administration settings → Overview**. To clear it, press **Clear log** on
+**Administration settings → Logging** (installed by default), or from the host:
 
 ```bash
 pct exec <CTID> -- truncate -s 0 /mnt/nextcloud-data/nextcloud.log
