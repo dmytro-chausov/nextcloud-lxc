@@ -172,6 +172,41 @@ the log is emptied and the Overview warning goes away. Only administrators see t
 
 Upstream report: [nextcloud/server#11812](https://github.com/nextcloud/server/issues/11812).
 
+## Known issue: CPU shows over 100 % in Monitoring
+
+**Administration settings → Monitoring** may show the CPU at 100–200 % while the
+container is idle. Nextcloud calculates this value from the load average divided by the number of cores.
+Inside an LXC container the load average comes from the **whole Proxmox host**
+(all VMs and containers), while the core count is the container's own.
+
+Check the real usage inside the container: `top` shows mostly `id` (idle), and the
+container's **Summary** page in Proxmox shows a low CPU value. Nextcloud keeps working
+normally; only the number on that page is wrong.
+
+To give every container its own load average, start `lxcfs` with `-l` on the host.
+This changes all containers on the host and needs a host reboot:
+
+```bash
+# on the Proxmox host
+mkdir -p /etc/systemd/system/lxcfs.service.d
+cat > /etc/systemd/system/lxcfs.service.d/loadavg.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/lxcfs -l /var/lib/lxcfs
+EOF
+systemctl daemon-reload
+reboot
+```
+
+After the reboot, check:
+
+```bash
+ps aux | grep [l]xcfs        # must show: lxcfs -l
+pct exec <CTID> -- uptime    # load average close to 0 when idle
+```
+
+To undo it: `rm /etc/systemd/system/lxcfs.service.d/loadavg.conf && systemctl daemon-reload && reboot`.
+
 ---
 
 ## Adding a language
