@@ -163,15 +163,13 @@ Grow the data volume online (on the host): `pct resize <CTID> mp0 +200G`
 > installer. Uploads that run to the end complete without errors.
 
 The entry also shows up as an "errors in the log" warning under
-**Administration settings → Overview**. To clear it, press **Clear log** on
-**Administration settings → Logging** (installed by default), or from the host:
+**Administration settings → Overview**.
 
-```bash
-pct exec <CTID> -- truncate -s 0 /mnt/nextcloud-data/nextcloud.log
-```
+The installer adds the **Clear Log** app for this. Open
+**Administration settings → Logging** and press **Clear log** at the top of the page:
+the log is emptied and the Overview warning goes away. Only administrators see the button.
 
-(Use your data path if you changed `DATA_PATH`.) Upstream report:
-[nextcloud/server#11812](https://github.com/nextcloud/server/issues/11812).
+Upstream report: [nextcloud/server#11812](https://github.com/nextcloud/server/issues/11812).
 
 ---
 
