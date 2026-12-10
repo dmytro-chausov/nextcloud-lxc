@@ -64,6 +64,7 @@ MODE="" NC_LANG_PICK=""      # wizard state
 # and web servers often rewrite or drop it, which breaks the signed requests between OnlyOffice and Nextcloud
 : "${OO_JWT_HEADER:=AuthorizationJwt}"
 : "${INSTALL_FFMPEG:=yes}"   # video thumbnails
+: "${CT_AUTOLOGIN:=yes}"     # Proxmox console logs in as root without a password (like community-scripts)
 : "${INSTALL_LOGCLEAR:=yes}" # "Clear log" button on Administration settings -> Logging
 : "${CT_TAGS:=nextcloud;cloud;ubuntu;postgresql}"  # Proxmox tags, separated by ;
 
@@ -1863,8 +1864,26 @@ step_imaginary_local() {
 }
 step_imaginary_cfg() {
   occ config:system:set preview_imaginary_url --value="$IMAGINARY_URL"
-  local i=0 p
-  for p in Imaginary ImaginaryPDF TXT MarkDown MP3 OpenDocument Krita Movie MP4 MKV; do
+}
+# Preview providers, set for every install (with or without Imaginary):
+#  - photos: Imaginary (JPEG/PNG/GIF/WebP/HEIC/TIFF/SVG/PDF) or the built-in PHP providers
+#  - HEIC/HEIF (iPhone photos) also through Imagick when Imaginary is off or down
+#  - video (MP4/MOV/MKV/AVI... incl. iPhone HEVC .mov): ffmpeg + the Movie provider
+step_previews() {
+  local p list=()
+  if [[ $IMAGINARY_MODE != none ]]; then
+    list+=(Imaginary ImaginaryPDF)
+  else
+    list+=(PNG JPEG GIF BMP XBitmap WebP)
+  fi
+  list+=(HEIC TXT MarkDown MP3 OpenDocument Krita)
+  if command -v ffmpeg >/dev/null; then
+    list+=(Movie MP4 MKV)
+    occ config:system:set preview_ffmpeg_path --value="$(command -v ffmpeg)"
+  fi
+  occ config:system:delete enabledPreviewProviders || true
+  local i=0
+  for p in "${list[@]}"; do
     occ config:system:set enabledPreviewProviders "$i" --value="OC\\Preview\\$p"
     i=$((i + 1))
   done
@@ -2057,6 +2076,17 @@ EOF
   sudo -u www-data flock -w 300 /tmp/nextcloud-cron.lock php -f /var/www/nextcloud/cron.php || true
   # start with a clean Nextcloud log: the install steps only leave harmless warnings there
   : >"${DATA_PATH}/nextcloud.log"
+  # Proxmox console: log in as root automatically (same as community-scripts); SSH still asks for a password
+  if [[ $CT_AUTOLOGIN == yes ]]; then
+    mkdir -p /etc/systemd/system/container-getty@1.service.d
+    cat >/etc/systemd/system/container-getty@1.service.d/override.conf <<'GETTY'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --noclear --keep-baud tty%I 115200,38400,9600 $TERM
+GETTY
+    systemctl daemon-reload
+    systemctl restart container-getty@1.service || true
+  fi
   "${APT[@]}" autoremove
   apt-get -y clean
 }
@@ -2093,6 +2123,7 @@ if [[ $IMAGINARY_MODE != none ]]; then
   fi
   run_step "$T_L_cfg (Imaginary)" step_imaginary_cfg
 fi
+run_step "$T_L_cfg (previews)" step_previews
 
 if [[ $INSTALL_ONLYOFFICE == yes ]]; then
   run_step "$(tr_ "$T_L_oo" "$OO_IMAGE" "$OO_PORT")" step_oo_start
@@ -2150,6 +2181,7 @@ run_installer() {
     printf 'OO_JWT_HEADER=%q\n'     "$OO_JWT_HEADER"
     printf 'INSTALL_FFMPEG=%q\n'    "$INSTALL_FFMPEG"
     printf 'INSTALL_LOGCLEAR=%q\n'  "$INSTALL_LOGCLEAR"
+    printf 'CT_AUTOLOGIN=%q\n'      "$CT_AUTOLOGIN"
     printf 'CT_TZ_NAME=%q\n'        "$tzname"
     printf 'TERM_COLS=%q\n'         "$(tput cols 2>/dev/null || echo 80)"
     local k

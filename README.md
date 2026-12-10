@@ -103,6 +103,7 @@ bash nextcloud.sh
 | `OO_JWT_SECRET` | random | Shared secret between Nextcloud and OnlyOffice |
 | `OO_JWT_HEADER` | `AuthorizationJwt` | JWT header name (set on both sides). Not `Authorization`, which reverse proxies often rewrite |
 | `INSTALL_FFMPEG` | `yes` | Video thumbnails |
+| `CT_AUTOLOGIN` | `yes` | Proxmox console logs in as root without a password (SSH still asks for one) |
 | `INSTALL_LOGCLEAR` | `yes` | "Clear log" button on Administration settings → Logging (Clear Log app) |
 | `CT_TAGS` | `nextcloud;cloud;ubuntu;postgresql` | Proxmox tags (`;`-separated); `imaginary` is added automatically |
 
