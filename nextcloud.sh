@@ -67,7 +67,7 @@ MODE="" NC_LANG_PICK=""      # wizard state
 : "${CT_AUTOLOGIN:=yes}"     # Proxmox console logs in as root without a password (like community-scripts)
 : "${INSTALL_LOGCLEAR:=yes}" # "Clear log" button on Administration settings -> Logging
 : "${LOGCLEAR_URL:=https://raw.githubusercontent.com/${GITHUB_USER}/nextcloud-lxc/main/apps/logclear.tar.gz}"
-: "${CT_TAGS:=nextcloud;cloud;ubuntu;postgresql}"  # Proxmox tags, separated by ;
+: "${CT_TAGS:=nextcloud;ubuntu}"  # Proxmox tags, separated by ;
 
 # ---------- UI helpers --------------------------------------------------------
 RD=$'\e[01;31m'; GN=$'\e[1;92m'; DM=$'\e[2m'; MG=$'\e[1;38;5;213m'; YW=$'\e[33m'; BL=$'\e[36m'; BD=$'\e[1m'; CL=$'\e[m'
@@ -1577,15 +1577,9 @@ validate() {
     fi
   fi
 
-  # tags: lowercase, ',' or ' ' -> ';', only [a-z0-9_+.-], add imaginary if used
+  # tags: lowercase, ',' or ' ' -> ';', only [a-z0-9_+.-]
   CT_TAGS=$(tr '[:upper:], ' '[:lower:];;' <<<"$CT_TAGS" | tr -cd 'a-z0-9_+.;-' | tr -s ';')
   CT_TAGS=${CT_TAGS#;}; CT_TAGS=${CT_TAGS%;}
-  if [[ $IMAGINARY_MODE != none && ";$CT_TAGS;" != *";imaginary;"* ]]; then
-    CT_TAGS+="${CT_TAGS:+;}imaginary"
-  fi
-  if [[ $INSTALL_ONLYOFFICE == yes && ";$CT_TAGS;" != *";onlyoffice;"* ]]; then
-    CT_TAGS+="${CT_TAGS:+;}onlyoffice"
-  fi
   [[ -n $CT_TAGS ]] || CT_TAGS=nextcloud
 }
 
@@ -2138,6 +2132,26 @@ run_installer() {
 }
 
 # ---------- Proxmox notes -----------------------------------------------------
+# Tag colours (Datacenter -> Options -> Tag Style): nextcloud = Nextcloud blue, ubuntu = Ubuntu orange.
+# Only adds colours for tags that have none yet; every other tag-style setting is kept as it is.
+set_tag_colors() {
+  local want="nextcloud:0082C9:FFFFFF;ubuntu:E95420:FFFFFF"
+  local cur map="" o entry tag out rest=() opts=() pairs=()
+  cur=$(sed -n 's/^tag-style:[[:space:]]*//p' /etc/pve/datacenter.cfg 2>/dev/null)
+  IFS=',' read -ra opts <<<"$cur"
+  for o in "${opts[@]}"; do
+    if [[ $o == color-map=* ]]; then map=${o#color-map=}; elif [[ -n $o ]]; then rest+=("$o"); fi
+  done
+  IFS=';' read -ra pairs <<<"$want"
+  for entry in "${pairs[@]}"; do
+    tag=${entry%%:*}
+    [[ ";$map;" == *";$tag:"* ]] || map+="${map:+;}$entry"
+  done
+  out="color-map=$map"
+  ((${#rest[@]})) && out="$(IFS=,; echo "${rest[*]}"),$out"
+  pvesh set /cluster/options --tag-style "$out" >/dev/null 2>&1 || true
+}
+
 set_notes() {
   local ip=$1 ver php pg apv rdv url
   ver=$(pct exec "$CTID" -- sudo -u www-data php /var/www/nextcloud/occ status --output=json 2>/dev/null \
@@ -2196,6 +2210,7 @@ main() {
   local ip
   ip=$(pct exec "$CTID" -- hostname -I | awk '{print $1}')
   set_notes "$ip"
+  set_tag_colors
   msg_ok "$(t ok_notes)"
 
   # ---- self-check ----

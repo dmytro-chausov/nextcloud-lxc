@@ -43,7 +43,7 @@ A summary is shown before anything is created; Esc/Cancel aborts without changes
 6. sets up **Imaginary** for fast previews: installs it in the LXC (Docker, `127.0.0.1` only), **or** connects to an existing Imaginary by URL, or skips it; plus ffmpeg;
 7. optionally installs **OnlyOffice Document Server** (Docker) on its own domain and connects it to Nextcloud (ONLYOFFICE app + JWT);
 8. enables **unattended security upgrades**;
-9. writes nice **Proxmox notes** with links and version badges and sets **tags**.
+9. writes nice **Proxmox notes** with links and version badges and sets coloured **tags** (`nextcloud`, `ubuntu`).
 
 At the end you get the URL and admin password. They are also saved inside the container in
 `/root/nextcloud-credentials.txt` (mode 600).
@@ -105,7 +105,7 @@ bash nextcloud.sh
 | `INSTALL_FFMPEG` | `yes` | Video thumbnails |
 | `CT_AUTOLOGIN` | `yes` | Proxmox console logs in as root without a password (SSH still asks for one) |
 | `INSTALL_LOGCLEAR` | `yes` | "Clear log" button on Administration settings → Logging (Clear Log app) |
-| `CT_TAGS` | `nextcloud;cloud;ubuntu;postgresql` | Proxmox tags (`;`-separated); `imaginary` is added automatically |
+| `CT_TAGS` | `nextcloud;ubuntu` | Proxmox tags (`;`-separated). `nextcloud` gets Nextcloud blue and `ubuntu` Ubuntu orange, unless you already set colours for them |
 
 ## Behind a reverse proxy (NPM / NPMplus / Traefik)
 
