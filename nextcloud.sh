@@ -66,7 +66,7 @@ MODE="" NC_LANG_PICK=""      # wizard state
 : "${INSTALL_FFMPEG:=yes}"   # video thumbnails
 : "${CT_AUTOLOGIN:=yes}"     # Proxmox console logs in as root without a password (like community-scripts)
 : "${INSTALL_LOGCLEAR:=yes}" # "Clear log" button on Administration settings -> Logging
-: "${LOGCLEAR_URL:=https://raw.githubusercontent.com/${GITHUB_USER}/nextcloud-lxc/main/apps/logclear.tar.gz}"
+: "${LOGCLEAR_URL:=https://raw.githubusercontent.com/${GITHUB_USER}/nextcloud-lxc/main/logclear.tar.gz}"
 : "${CT_TAGS:=nextcloud;ubuntu}"  # Proxmox tags, separated by ;
 
 # ---------- UI helpers --------------------------------------------------------
