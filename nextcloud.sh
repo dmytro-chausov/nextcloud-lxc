@@ -66,6 +66,7 @@ MODE="" NC_LANG_PICK=""      # wizard state
 : "${INSTALL_FFMPEG:=yes}"   # video thumbnails
 : "${CT_AUTOLOGIN:=yes}"     # Proxmox console logs in as root without a password (like community-scripts)
 : "${INSTALL_LOGCLEAR:=yes}" # "Clear log" button on Administration settings -> Logging
+: "${LOGCLEAR_SHA256:=1f00aa8e73d40e0ba772cceaabb46b508e205240077ac2cc82734fb6bd099fef}"  # SHA-256 of logclear.tar.gz in the repo: update both together
 : "${LOGCLEAR_URL:=https://raw.githubusercontent.com/${GITHUB_USER}/nextcloud-lxc/main/logclear.tar.gz}"
 : "${CT_TAGS:=nextcloud;ubuntu}"  # Proxmox tags, separated by ;
 
@@ -1702,7 +1703,7 @@ step_packages() {
     php php-cli php-pgsql php-gd php-curl php-mbstring php-intl php-gmp php-bcmath \
     php-xml php-zip php-imagick php-redis php-apcu php-bz2 \
     postgresql redis-server \
-    unzip curl sudo cron ca-certificates unattended-upgrades
+    unzip curl gnupg sudo cron ca-certificates unattended-upgrades
   local extra
   extra=$(apt-cache search --names-only '^libmagickcore-.*-extra$' | awk 'NR==1 {print $1}')
   if [[ -n $extra ]]; then "${APT[@]}" install "$extra"; fi
@@ -1742,6 +1743,27 @@ resolve_nc_version() {
   fi
   return 0
 }
+# Nextcloud release signing key (https://nextcloud.com/security/): 2880 6A87 8AE4 23A2 8372 792E D758 99B9 A724 937A
+NC_GPG_FPR=28806A878AE423A28372792ED75899B9A724937A
+# Verifies the PGP signature of a downloaded Nextcloud archive. A bad signature stops the install;
+# if the signature or the key cannot be downloaded, the SHA-256 check above is kept and a warning is logged.
+verify_nc_gpg() {
+  local f=$1 gh status
+  gh=$(mktemp -d); chmod 700 "$gh"
+  if ! curl -fsSL "https://download.nextcloud.com/server/releases/${f}.asc" -o "$gh/sig.asc"; then
+    echo "WARNING: no PGP signature for $f, SHA-256 check only"; rm -rf "$gh"; return 0
+  fi
+  if ! curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x${NC_GPG_FPR}" -o "$gh/key.asc" \
+     || ! gpg --homedir "$gh" --batch --quiet --import "$gh/key.asc" 2>/dev/null; then
+    echo "WARNING: could not get the Nextcloud signing key, SHA-256 check only"; rm -rf "$gh"; return 0
+  fi
+  status=$(gpg --homedir "$gh" --batch --status-fd 1 --verify "$gh/sig.asc" "$f" 2>/dev/null) || true
+  rm -rf "$gh"
+  if grep -q "^\[GNUPG:\] VALIDSIG .*${NC_GPG_FPR}" <<<"$status"; then
+    echo "PGP signature OK (key ${NC_GPG_FPR})"; return 0
+  fi
+  echo "PGP signature check FAILED for $f"; return 1
+}
 step_download() {
   local zip expected actual
   if [[ $NC_VERSION == latest ]]; then zip=latest.zip; else zip="nextcloud-${NC_VERSION}.zip"; fi
@@ -1755,6 +1777,7 @@ step_download() {
     echo "$(tr_ "$T_E_sha" "$zip") (expected '$expected', got '$actual')"
     return 1
   fi
+  verify_nc_gpg "$zip"
   echo "unzip $zip"
   unzip -q "$zip" -d /var/www/
   rm -f "$zip" "${zip}.sha256"
@@ -1971,6 +1994,9 @@ step_logclear() {
   # (downloaded from the repo, not embedded: bash -c "$(curl ...)" refuses scripts over 128 KB)
   local tmp; tmp=$(mktemp)
   curl -fsSL "$LOGCLEAR_URL" -o "$tmp"
+  if [[ $(sha256sum "$tmp" | awk '{print $1}') != "$LOGCLEAR_SHA256" ]]; then
+    echo "Clear Log: SHA-256 mismatch, not installing"; rm -f "$tmp"; return 1
+  fi
   rm -rf /var/www/nextcloud/apps/logclear
   tar xzf "$tmp" -C /var/www/nextcloud/apps && rm -f "$tmp"
   chown -R www-data:www-data /var/www/nextcloud/apps/logclear
@@ -2104,6 +2130,7 @@ run_installer() {
     printf 'INSTALL_LOGCLEAR=%q\n'  "$INSTALL_LOGCLEAR"
     printf 'CT_AUTOLOGIN=%q\n'      "$CT_AUTOLOGIN"
     printf 'LOGCLEAR_URL=%q\n'      "$LOGCLEAR_URL"
+    printf 'LOGCLEAR_SHA256=%q\n'   "$LOGCLEAR_SHA256"
     printf 'CT_TZ_NAME=%q\n'        "$tzname"
     printf 'TERM_COLS=%q\n'         "$(tput cols 2>/dev/null || echo 80)"
     local k

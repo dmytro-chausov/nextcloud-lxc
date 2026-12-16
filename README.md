@@ -152,6 +152,34 @@ sudo -u www-data php /var/www/nextcloud/updater/updater.phar   # update Nextclou
 
 Grow the data volume online (on the host): `pct resize <CTID> mp0 +200G`
 
+## Security
+
+What the installer checks before it installs anything:
+
+| Download | Check |
+|---|---|
+| Nextcloud archive | SHA-256 from download.nextcloud.com **and** the PGP signature against the official Nextcloud release key `2880 6A87 8AE4 23A2 8372 792E D758 99B9 A724 937A`. A bad signature stops the install |
+| Ubuntu template | checksum verified by `pveam` |
+| System packages, PHP, PostgreSQL, Docker | signed Ubuntu repositories (`apt`) |
+| Clear Log app | SHA-256 pinned in the script |
+| OnlyOffice / Imaginary | Docker images pulled by tag from Docker Hub (`OO_IMAGE` lets you pick another image) |
+
+Other defaults: the database password and OnlyOffice JWT are random, the admin password too unless you enter one; all are kept in
+`/root/nextcloud-credentials.txt` (mode 600) inside the container; the install log is mode 600;
+Imaginary listens on `127.0.0.1` only; unattended security updates are on.
+
+### Verify the script before running it
+
+Every release has `nextcloud.sh` and a `SHA256SUMS` file attached, and the sums are in the release notes
+(added automatically by GitHub Actions). Download, check, then run:
+
+```bash
+curl -fsSLO https://github.com/dmytro-chausov/nextcloud-lxc/releases/latest/download/nextcloud.sh
+curl -fsSLO https://github.com/dmytro-chausov/nextcloud-lxc/releases/latest/download/SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing    # must print: nextcloud.sh: OK
+bash nextcloud.sh
+```
+
 ## Known issue: cancelled uploads log an error
 
 > [!WARNING]
