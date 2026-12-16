@@ -1,47 +1,53 @@
-# When a release is published: attach nextcloud.sh, logclear.tar.gz and SHA256SUMS to it
-# and add the SHA-256 sums to the release notes. Nothing to do by hand.
-name: Release checksums
+# Creates a release with nextcloud.sh, logclear.tar.gz and SHA256SUMS attached and the
+# SHA-256 sums in the release notes.
+# Run it from Actions -> "Release" -> Run workflow. Do not publish the release by hand:
+# with immutable releases the files can only be attached while the release is created.
+name: Release
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to update (e.g. v1.0.0)
+        description: Version tag (e.g. v1.0.0)
         required: true
+        default: v1.0.0
+      notes:
+        description: Release notes (Markdown; SHA-256 sums are added below automatically)
+        required: false
+        default: ''
 
 permissions:
   contents: write
 
 jobs:
-  checksums:
+  release:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      TAG: ${{ inputs.tag }}
+      NOTES: ${{ inputs.notes }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
 
       - name: Check the script
         run: bash -n nextcloud.sh
+
+      - name: Stop if the release already exists
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists. Use a new tag (e.g. v1.0.1)."
+            exit 1
+          fi
 
       - name: Calculate SHA-256
         run: |
           sha256sum nextcloud.sh logclear.tar.gz > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Attach files to the release
-        run: gh release upload "$TAG" nextcloud.sh logclear.tar.gz SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
-
-      - name: Add the sums to the release notes
+      - name: Write release notes
         run: |
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body > notes.md
-          # drop an older block if the workflow runs again for the same release
-          sed -i '/^### SHA-256/,$d' notes.md
           {
+            printf '%s\n' "$NOTES"
             echo
             echo '### SHA-256'
             echo
@@ -50,5 +56,12 @@ jobs:
             echo '```'
             echo
             echo 'Check a downloaded file: `sha256sum -c SHA256SUMS --ignore-missing`'
-          } >> notes.md
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          } > notes.md
+
+      - name: Create the release with its files
+        # gh release create uploads the files first and publishes afterwards,
+        # which is the order immutable releases require
+        run: |
+          gh release create "$TAG" nextcloud.sh logclear.tar.gz SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$TAG" --notes-file notes.md --latest
