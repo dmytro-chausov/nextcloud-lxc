@@ -1,0 +1,54 @@
+# When a release is published: attach nextcloud.sh, logclear.tar.gz and SHA256SUMS to it
+# and add the SHA-256 sums to the release notes. Nothing to do by hand.
+name: Release checksums
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to update (e.g. v1.0.0)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  checksums:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - name: Check the script
+        run: bash -n nextcloud.sh
+
+      - name: Calculate SHA-256
+        run: |
+          sha256sum nextcloud.sh logclear.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attach files to the release
+        run: gh release upload "$TAG" nextcloud.sh logclear.tar.gz SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Add the sums to the release notes
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body > notes.md
+          # drop an older block if the workflow runs again for the same release
+          sed -i '/^### SHA-256/,$d' notes.md
+          {
+            echo
+            echo '### SHA-256'
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+            echo
+            echo 'Check a downloaded file: `sha256sum -c SHA256SUMS --ignore-missing`'
+          } >> notes.md
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
